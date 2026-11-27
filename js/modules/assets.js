@@ -199,7 +199,7 @@ async function renderDetail(root, id) {
         h('span', { class: l.result === 'ناجح' ? 'pass' : 'fail' }, l.result)) : null,
       l.tech ? h('div', { class: 'muted' }, 'الفني: ' + l.tech) : null,
       l.notes ? h('div', {}, l.notes) : null)),
-    logs.length ? null : h('p', { class: 'muted' }, 'لا توجد سجلات بعد.'),
+    ...(logs.length ? [] : [h('p', { class: 'muted' }, 'لا توجد سجلات بعد.')]),
   );
 }
 
