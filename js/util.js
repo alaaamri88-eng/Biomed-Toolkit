@@ -46,13 +46,14 @@ export function daysUntil(dateStr) {
   return Math.round(ms / 86400000);
 }
 
-function download(filename, text, mime) {
-  const blob = new Blob([text], { type: mime });
+export function downloadBlob(filename, blob) {
   const a = h('a', { href: URL.createObjectURL(blob), download: filename });
   document.body.append(a);
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
+
+const download = (filename, text, mime) => downloadBlob(filename, new Blob([text], { type: mime }));
 
 export function downloadCSV(filename, rows) {
   const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
