@@ -1,9 +1,9 @@
 // Service worker: يخزّن ملفات التطبيق للعمل بدون إنترنت.
 // الاستراتيجية: الشبكة أولًا (فتصلك التحديثات فور رفعها على GitHub) ثم الكاش عند انقطاع الإنترنت.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const FILES = [
   './', 'index.html', 'manifest.json', 'icon.svg', 'css/style.css',
-  'js/app.js', 'js/db.js', 'js/util.js', 'js/importer.js',
+  'js/app.js', 'js/db.js', 'js/util.js', 'js/importer.js', 'js/xlsx.js',
   'js/modules/assets.js', 'js/modules/ppg.js', 'js/modules/tremor.js'
 ];
 
