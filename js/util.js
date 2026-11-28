@@ -25,11 +25,19 @@ export function toast(msg, ms = 2500) {
   toast._t = setTimeout(() => t.classList.remove('show'), ms);
 }
 
-export const today = () => new Date().toISOString().slice(0, 10);
+// تاريخ اليوم بالتوقيت المحلي (وليس UTC) حتى لا يتأخر يومًا بعد منتصف الليل.
+export const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 export function addMonths(dateStr, months) {
-  const d = new Date(dateStr + 'T00:00:00');
-  d.setMonth(d.getMonth() + Number(months));
+  const d = new Date(dateStr + 'T00:00:00Z');
+  const day = d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + Number(months));
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, last));          // 31 أغسطس + 6 أشهر = 28 فبراير (وليس 3 مارس)
   return d.toISOString().slice(0, 10);
 }
 
