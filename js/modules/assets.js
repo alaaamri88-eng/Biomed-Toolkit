@@ -1,6 +1,7 @@
 // وحدة الأجهزة: مراكز متعددة، أقسام، ضمان، حالة الجهاز، باركود، استيراد Excel/CSV، صيانة ومعايرة وفحص كهربائي.
 import { db, exportAll, importAll } from '../db.js';
-import { h, toast, today, addMonths, daysUntil, downloadCSV, downloadJSON } from '../util.js';
+import { h, toast, today, addMonths, daysUntil, downloadJSON } from '../util.js';
+import { downloadXLSX } from '../xlsx.js';
 import { STATUSES, CATEGORIES, CANON, canonicalName, readTable, tableToAssets, dupKeys, ASSET_CSV_COLUMNS } from '../importer.js';
 
 const LOG_TYPES = { pm: 'صيانة وقائية', cm: 'صيانة تصحيحية', cal: 'معايرة', est: 'فحص السلامة الكهربائية' };
@@ -138,11 +139,11 @@ async function renderList(root) {
     h('h3', {}, 'الاستيراد والتصدير'),
     h('div', { class: 'row' },
       h('button', { class: 'btn', onclick: () => pickImport(root) }, '⬆️ استيراد من Excel / CSV'),
-      h('button', { class: 'btn alt', onclick: () => downloadTemplate() }, 'تنزيل قالب CSV')),
+      h('button', { class: 'btn alt', onclick: () => downloadTemplate() }, 'تنزيل قالب Excel')),
     h('div', { style: 'height:6px' }),
     h('div', { class: 'row' },
-      h('button', { class: 'btn alt', onclick: () => exportAssetsCSV() }, 'تصدير الأجهزة CSV'),
-      h('button', { class: 'btn alt', onclick: () => exportLogsCSV() }, 'تصدير سجل الصيانة CSV')),
+      h('button', { class: 'btn alt', onclick: () => exportAssetsXLSX() }, 'تصدير الأجهزة (Excel)'),
+      h('button', { class: 'btn alt', onclick: () => exportLogsXLSX() }, 'تصدير سجل الصيانة (Excel)')),
     h('h3', {}, 'نسخة احتياطية'),
     h('div', { class: 'row' },
       h('button', { class: 'btn alt', onclick: async () => downloadJSON(`biomed-backup-${today()}.json`, await exportAll()) }, 'نسخة احتياطية JSON'),
@@ -161,17 +162,17 @@ async function renderList(root) {
 }
 
 /* ---------- تصدير ---------- */
-async function exportAssetsCSV() {
+async function exportAssetsXLSX() {
   const assets = await db.all('assets');
-  downloadCSV(`devices-${today()}.csv`, [ASSET_CSV_COLUMNS.map(c => c[1]), ...assets.map(a => ASSET_CSV_COLUMNS.map(([k]) => a[k] ?? ''))]);
+  downloadXLSX(`devices-${today()}.xlsx`, [ASSET_CSV_COLUMNS.map(c => c[1]), ...assets.map(a => ASSET_CSV_COLUMNS.map(([k]) => a[k] ?? ''))], 'الأجهزة');
 }
 
 function downloadTemplate() {
   const sample = { center: 'مركز صحي مثال', department: 'عيادة الطبيب 1', name: 'جهاز قياس ضغط الدم', manufacturer: 'Edan', model: 'M3', serial: 'NA', status: 'يعمل', supplyDate: '2026-01-15', warrantyYears: '2' };
-  downloadCSV('devices-template.csv', [ASSET_CSV_COLUMNS.map(c => c[1]), ASSET_CSV_COLUMNS.map(([k]) => sample[k] ?? '')]);
+  downloadXLSX('devices-template.xlsx', [ASSET_CSV_COLUMNS.map(c => c[1]), ASSET_CSV_COLUMNS.map(([k]) => sample[k] ?? '')], 'قالب الأجهزة');
 }
 
-async function exportLogsCSV() {
+async function exportLogsXLSX() {
   const assets = await db.all('assets'), logs = await db.all('logs');
   const byId = Object.fromEntries(assets.map(a => [a.id, a]));
   const rows = [['المركز', 'القسم', 'الجهاز', 'الباركود', 'الرقم التسلسلي', 'التاريخ', 'النوع', 'الفني', 'ملاحظات', 'مقاومة الأرضي Ω', 'تيار التسرب µA', 'النتيجة']];
@@ -179,7 +180,7 @@ async function exportLogsCSV() {
     const a = byId[l.assetId] || {};
     rows.push([a.center, a.department, a.name, a.tag, a.serial, l.date, LOG_TYPES[l.type], l.tech, l.notes, l.earth, l.leakage, l.result]);
   }
-  downloadCSV(`maintenance-log-${today()}.csv`, rows);
+  downloadXLSX(`maintenance-log-${today()}.xlsx`, rows, 'سجل الصيانة');
 }
 
 function importBackup(root) {
