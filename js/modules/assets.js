@@ -1,63 +1,439 @@
-// تقارير قابلة للطباعة / الحفظ كـ PDF بدون مكتبات.
-// تُعرض فوق الصفحة، ثم يطبعها المتصفح (خيار «حفظ كـ PDF» من نافذة الطباعة). العربية تظهر بشكل صحيح لأنها نص عادي.
-import { h } from './util.js';
+// وحدة الأجهزة: مراكز متعددة، أقسام، ضمان، حالة الجهاز، باركود، استيراد Excel/CSV، صيانة ومعايرة وفحص كهربائي.
+import { db, exportAll, importAll } from '../db.js';
+import { h, toast, today, addMonths, daysUntil, downloadJSON } from '../util.js';
+import { LOG_TYPES, SAFETY_LIMITS, typeLabel, openWOMap, woIcon, woBadge, logCard, homeBar, renderLogForm, renderWOForm, renderTransferForm, renderDecomForm } from '../events.js';
+import { downloadXLSX } from '../xlsx.js';
+import { STATUSES, CATEGORIES, CANON, canonicalName, readTable, tableToAssets, dupKeys, ASSET_CSV_COLUMNS } from '../importer.js';
 
-const CSS = `
-#report-overlay{position:fixed;inset:0;z-index:1000;background:#e9eef0;overflow:auto;color:#000;font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;direction:rtl}
-#report-overlay .rp-bar{position:sticky;top:0;background:#0b5d6b;color:#fff;padding:10px 14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-#report-overlay .rp-bar button{background:#fff;color:#0b5d6b;border:0;border-radius:8px;padding:9px 14px;font:inherit;cursor:pointer}
-#report-overlay .rp-bar span{font-size:13px;opacity:.9;flex:1 1 220px}
-#report-overlay .rp-page{background:#fff;max-width:794px;margin:14px auto;padding:28px 30px;box-shadow:0 2px 10px #0003;color:#000}
-.rp-head{display:flex;justify-content:space-between;gap:16px;border-bottom:3px solid #0b5d6b;padding-bottom:10px;margin-bottom:14px}
-.rp-head h1{margin:0 0 4px;font-size:22px;color:#0b5d6b}
-.rp-head .sub{font-size:14px;color:#333}
-.rp-head .meta{font-size:13px;text-align:left;color:#333;white-space:nowrap}
-.rp-page h2{font-size:15px;margin:16px 0 6px;color:#0b5d6b;border-inline-start:4px solid #0b5d6b;padding-inline-start:8px}
-.rp-page table{width:100%;border-collapse:collapse;font-size:14px}
-.rp-page td{border:1px solid #bbb;padding:6px 9px;vertical-align:top}
-.rp-page td.k{width:27%;background:#f1f5f6;font-weight:600}
-.rp-page td.v{white-space:pre-wrap;word-break:break-word}
-.rp-sign{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:14px;margin-top:34px}
-.rp-sign div{border-top:1px solid #000;padding-top:6px;text-align:center;font-size:13px;min-height:54px}
-.rp-foot{margin-top:22px;font-size:11px;color:#666;border-top:1px solid #ddd;padding-top:6px}
-@media print{
-  body>*:not(#report-overlay){display:none!important}
-  #report-overlay{position:static!important;background:#fff!important;overflow:visible!important}
-  #report-overlay .rp-bar{display:none!important}
-  #report-overlay .rp-page{box-shadow:none!important;margin:0!important;max-width:none!important;padding:0!important}
-  @page{size:A4;margin:14mm}
-}`;
+export { SAFETY_LIMITS };
+const DECOM = 'مكهّن';           // حالة الجهاز بعد التكهين (يُخفى من القائمة افتراضيًا)
+const WO_FILTER = '__wo';        // قيمة فلتر «بلاغات مفتوحة»
 
-let styled = false;
+const PAGE = 60;
+const ui = { center: '', dept: '', status: '', q: '', limit: PAGE };   // يبقى الفلتر عند الرجوع للقائمة
 
-// config = { title, subtitle, ref, sections: [{heading, rows: [[label, value], ...]}], signatures: ['...'] }
-export function showReport(config) {
-  if (!styled) { document.head.append(h('style', {}, CSS)); styled = true; }
-  document.getElementById('report-overlay')?.remove();
+/* ---------- أدوات مساعدة ---------- */
+const statusCls = s => ({ 'يعمل': 'ok', 'لا يعمل': 'bad', 'خارج الخدمة': 'bad', 'تحت الصيانة': 'warn' }[s] || '');
+const navFor = root => ({ root, detail: id => renderDetail(root, id), list: () => renderList(root) });
+const has = v => v && v !== 'NA';
 
-  const { title, subtitle, ref, sections = [], signatures = [] } = config;
-  const now = new Date();
-  const stamp = now.toLocaleString('ar', { dateStyle: 'medium', timeStyle: 'short' });
-  const close = () => ov.remove();
+function dueInfo(a) {
+  if (!a.nextCal) return { cls: '', text: 'بلا جدولة معايرة' };
+  const d = daysUntil(a.nextCal);
+  if (d < 0) return { cls: 'bad', text: `معايرة متأخرة ${-d} يوم` };
+  if (d <= 30) return { cls: 'warn', text: `معايرة بعد ${d} يوم` };
+  return { cls: 'ok', text: `المعايرة: ${a.nextCal}` };
+}
 
-  const page = h('div', { class: 'rp-page' },
-    h('div', { class: 'rp-head' },
-      h('div', {}, h('h1', {}, title), subtitle ? h('div', { class: 'sub' }, subtitle) : null),
-      h('div', { class: 'meta' }, ref ? h('div', {}, 'الرقم المرجعي: ' + ref) : null, h('div', {}, 'تاريخ الإصدار: ' + stamp))),
-    ...sections.filter(s => s.rows.some(r => r[1] !== '' && r[1] != null)).flatMap(s => [
-      h('h2', {}, s.heading),
-      h('table', {}, ...s.rows.filter(r => r[1] !== '' && r[1] != null).map(([k, v]) =>
-        h('tr', {}, h('td', { class: 'k' }, k), h('td', { class: 'v' }, String(v))))),
-    ]),
-    signatures.length ? h('div', { class: 'rp-sign', style: `--n:${signatures.length}` }, ...signatures.map(s => h('div', {}, s))) : null,
-    h('div', { class: 'rp-foot' }, 'صدر هذا التقرير من نظام «أدوات الهندسة الطبية».'));
+function warrantyInfo(a) {
+  if (!a.warrantyEnd) return null;
+  const d = daysUntil(a.warrantyEnd);
+  if (d < 0) return { cls: 'bad', text: 'الضمان منتهي' };
+  if (d <= 90) return { cls: 'warn', text: `الضمان ينتهي بعد ${d} يوم` };
+  return { cls: 'ok', text: `الضمان ساري حتى ${a.warrantyEnd}` };
+}
 
-  const ov = h('div', { id: 'report-overlay' },
-    h('div', { class: 'rp-bar' },
-      h('button', { onclick: () => window.print() }, '🖨️ طباعة / حفظ PDF'),
-      h('button', { onclick: close }, '✕ إغلاق'),
-      h('span', {}, 'لحفظ ملف PDF: اختر «حفظ كـ PDF» (Save as PDF) كوجهة في نافذة الطباعة.')),
-    page);
-  document.body.append(ov);
-  ov.scrollTop = 0;
+function ageText(a) {
+  if (!a.supplyDate) return '';
+  const months = Math.max(0, Math.floor(-daysUntil(a.supplyDate) / 30.4375));
+  const y = Math.floor(months / 12), m = months % 12;
+  return [y && `${y} سنة`, m && `${m} شهر`].filter(Boolean).join(' و ') || 'أقل من شهر';
+}
+
+const centerCodes = () => { try { return JSON.parse(localStorage.getItem('centerCodes') || '{}'); } catch { return {}; } };
+function centerCode(center) {
+  const all = centerCodes();
+  if (all[center]) return all[center];
+  const v = (prompt(`اكتب رمزًا مختصرًا بالأحرف الإنجليزية للمركز «${center}» (مثل MKW2) ليدخل في الباركود:`) || '')
+    .trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!v) return '';
+  all[center] = v;
+  localStorage.setItem('centerCodes', JSON.stringify(all));
+  return v;
+}
+function maxSeq(code, assets) {
+  const re = new RegExp('^' + code + '-(\\d+)$');
+  return assets.reduce((m, a) => { const x = re.exec(a.tag || ''); return x ? Math.max(m, +x[1]) : m; }, 0);
+}
+const makeTag = (code, n) => `${code}-${String(n).padStart(3, '0')}`;
+
+const uniq = arr => [...new Set(arr.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar'));
+const select = (options, value, placeholder) => {
+  const s = h('select', {}, placeholder != null ? h('option', { value: '' }, placeholder) : null,
+    ...options.map(o => h('option', { value: o }, o)));
+  s.value = value ?? '';
+  return s;
+};
+
+export const assetsModule = {
+  id: 'assets',
+  title: 'الأجهزة',
+  icon: '🛠️',
+  render(root) { renderList(root); },
+  destroy() { stopScan(); },
+};
+
+/* ---------- القائمة ---------- */
+async function renderList(root) {
+  root.replaceChildren();
+  const assets = await db.all('assets');
+  const woMap = openWOMap(await db.all('logs'));
+
+  const centerSel = select(uniq(assets.map(a => a.center)), ui.center, 'كل المراكز');
+  const deptSel = select([], '', 'كل الأقسام');
+  const statusSel = h('select', {}, h('option', { value: '' }, 'كل الحالات (بدون المكهّن)'),
+    h('option', { value: WO_FILTER }, '🔧 بلاغات مفتوحة'), ...[...STATUSES, DECOM].map(o => h('option', { value: o }, o)));
+  statusSel.value = ui.status;
+  const search = h('input', { type: 'search', placeholder: 'بحث بالاسم أو الباركود أو الرقم التسلسلي أو رقم الأصل', value: ui.q });
+  const summary = h('div', { class: 'stats' });
+  const list = h('div');
+
+  const fillDepts = () => {
+    const inCenter = assets.filter(a => !ui.center || a.center === ui.center);
+    deptSel.replaceChildren(h('option', { value: '' }, 'كل الأقسام'), ...uniq(inCenter.map(a => a.department)).map(d => h('option', { value: d }, d)));
+    if (!uniq(inCenter.map(a => a.department)).includes(ui.dept)) ui.dept = '';
+    deptSel.value = ui.dept;
+  };
+
+  const draw = () => {
+    const q = ui.q.trim().toLowerCase();
+    const rows = assets.filter(a =>
+      (!ui.center || a.center === ui.center) && (!ui.dept || a.department === ui.dept) &&
+      (ui.status === WO_FILTER ? woMap.has(a.id) : ui.status ? a.status === ui.status : a.status !== DECOM) &&
+      (!q || [a.name, a.nameEn, a.model, a.manufacturer, a.serial, a.tag, a.assetNo, a.department].join(' ').toLowerCase().includes(q)))
+      .sort((x, y) => (x.center || '').localeCompare(y.center || '', 'ar') || (x.department || '').localeCompare(y.department || '', 'ar') || (x.name || '').localeCompare(y.name || '', 'ar'));
+
+    const bad = rows.filter(a => a.status === 'لا يعمل' || a.status === 'خارج الخدمة').length;
+    const late = rows.filter(a => a.nextCal && daysUntil(a.nextCal) < 0).length;
+    const warn = rows.filter(a => a.warrantyEnd && daysUntil(a.warrantyEnd) >= 0 && daysUntil(a.warrantyEnd) <= 90).length;
+    const wos = rows.filter(a => woMap.has(a.id)).length;
+    summary.replaceChildren(
+      h('div', {}, h('b', {}, rows.length), 'جهاز'),
+      h('div', {}, h('b', {}, bad), 'معطّل / خارج الخدمة'),
+      h('div', {}, h('b', {}, late), 'معايرة متأخرة'),
+      h('div', { style: 'grid-column:1/-1' }, h('b', {}, wos), 'جهاز عليه بلاغ مفتوح'));
+    if (warn) summary.append(h('div', { style: 'grid-column:1/-1' }, h('b', {}, warn), 'ضمان ينتهي خلال 90 يومًا'));
+
+    list.replaceChildren(...rows.slice(0, ui.limit).map(card));
+    if (rows.length > ui.limit) list.append(h('button', { class: 'btn alt', onclick: () => { ui.limit += PAGE; draw(); } }, `عرض المزيد (${rows.length - ui.limit})`));
+    if (!rows.length) list.append(h('p', { class: 'muted' }, assets.length ? 'لا نتائج.' : 'لا توجد أجهزة بعد. أضف جهازًا أو استورد ملف Excel.'));
+  };
+
+  const card = a => {
+    const due = dueInfo(a), w = warrantyInfo(a), wo = woMap.get(a.id);
+    return h('div', { class: 'card click', onclick: () => renderDetail(root, a.id) },
+      h('div', { class: 'row between' }, h('b', {}, wo ? woIcon(wo) : null, a.name || '—'), h('span', { class: 'badge ' + statusCls(a.status) }, a.status || 'غير محدد')),
+      h('div', { class: 'muted' }, [a.center, a.department].filter(Boolean).join(' · ')),
+      h('div', { class: 'muted' }, [has(a.manufacturer) && a.manufacturer, has(a.model) && a.model, a.tag && '#' + a.tag].filter(Boolean).join(' · ')),
+      (a.nextCal || w || wo) ? h('div', { class: 'row', style: 'margin-top:6px' },
+        wo ? woBadge(wo) : null, a.nextCal ? h('span', { class: 'badge ' + due.cls }, due.text) : null, w ? h('span', { class: 'badge ' + w.cls }, w.text) : null) : null);
+  };
+
+  centerSel.onchange = () => { ui.center = centerSel.value; ui.limit = PAGE; fillDepts(); draw(); };
+  deptSel.onchange = () => { ui.dept = deptSel.value; ui.limit = PAGE; draw(); };
+  statusSel.onchange = () => { ui.status = statusSel.value; ui.limit = PAGE; draw(); };
+  search.oninput = () => { ui.q = search.value; ui.limit = PAGE; draw(); };
+
+  root.append(
+    h('h2', {}, `الأجهزة (${assets.length})`),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', onclick: () => renderForm(root, { center: ui.center, department: ui.dept }) }, '➕ إضافة جهاز'),
+      h('button', { class: 'btn alt', onclick: () => scan(root) }, '📷 مسح باركود')),
+    h('div', { style: 'height:8px' }), search,
+    h('div', { class: 'grid2', style: 'margin-top:8px' }, centerSel, deptSel),
+    h('div', { style: 'margin-top:8px' }, statusSel),
+    h('div', { style: 'height:10px' }), summary, h('div', { style: 'height:10px' }), list,
+    h('h3', {}, 'الاستيراد والتصدير'),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn alt', onclick: () => pickImport(root) }, 'استيراد من Excel / CSV'),
+      h('button', { class: 'btn alt', onclick: () => downloadTemplate() }, 'تنزيل قالب Excel'),
+      h('button', { class: 'btn alt', onclick: () => exportAssetsXLSX() }, 'تصدير الأجهزة (Excel)'),
+      h('button', { class: 'btn alt', onclick: () => exportLogsXLSX() }, 'تصدير السجلات (Excel)')),
+    h('h3', {}, 'نسخة احتياطية'),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn alt', onclick: async () => downloadJSON(`biomed-backup-${today()}.json`, await exportAll()) }, 'نسخة احتياطية JSON'),
+      h('button', { class: 'btn alt', onclick: () => importBackup(root) }, 'استعادة نسخة'),
+      h('button', {
+        class: 'btn danger', onclick: async () => {
+          if (!confirm('سيتم حذف كل الأجهزة والسجلات والقياسات نهائيًا. متابعة؟')) return;
+          for (const s of ['assets', 'logs', 'measurements']) await db.clear(s);
+          toast('تم مسح كل البيانات');
+          renderList(root);
+        },
+      }, 'مسح كل البيانات')),
+  );
+  fillDepts();
+  draw();
+}
+
+/* ---------- تصدير ---------- */
+async function exportAssetsXLSX() {
+  const assets = await db.all('assets');
+  downloadXLSX(`devices-${today()}.xlsx`, [ASSET_CSV_COLUMNS.map(c => c[1]), ...assets.map(a => ASSET_CSV_COLUMNS.map(([k]) => a[k] ?? ''))], 'الأجهزة');
+}
+
+function downloadTemplate() {
+  const sample = { center: 'مركز صحي مثال', department: 'عيادة الطبيب 1', name: 'جهاز قياس ضغط الدم', manufacturer: 'Edan', model: 'M3', serial: 'NA', status: 'يعمل', supplyDate: '2026-01-15', warrantyYears: '2' };
+  downloadXLSX('devices-template.xlsx', [ASSET_CSV_COLUMNS.map(c => c[1]), ASSET_CSV_COLUMNS.map(([k]) => sample[k] ?? '')], 'قالب الأجهزة');
+}
+
+async function exportLogsXLSX() {
+  const assets = await db.all('assets'), logs = await db.all('logs');
+  const byId = Object.fromEntries(assets.map(a => [a.id, a]));
+  const rows = [['المركز', 'القسم', 'الجهاز', 'الباركود', 'الرقم التسلسلي', 'التاريخ', 'النوع', 'الفني', 'ملاحظات', 'مقاومة الأرضي Ω', 'تيار التسرب µA', 'النتيجة', 'حالة البلاغ', 'تاريخ الإغلاق', 'الإجراء المتخذ', 'من', 'إلى', 'معايير التكهين']];
+  for (const l of logs) {
+    const a = byId[l.assetId] || {};
+    rows.push([a.center, a.department, a.name, a.tag, a.serial, l.date, typeLabel(l.type), l.tech, l.notes, l.earth, l.leakage, l.result,
+      l.type === 'wo' ? l.status : '', l.closeDate, l.resolution,
+      l.type === 'transfer' ? [l.fromCenter, l.fromDept].filter(Boolean).join(' / ') : '', l.type === 'transfer' ? [l.toCenter, l.toDept].filter(Boolean).join(' / ') : '',
+      (l.criteria || []).join('، ')]);
+  }
+  downloadXLSX(`maintenance-log-${today()}.xlsx`, rows, 'سجل الصيانة');
+}
+
+function importBackup(root) {
+  const inp = h('input', { type: 'file', accept: 'application/json' });
+  inp.onchange = async () => {
+    try {
+      const data = JSON.parse(await inp.files[0].text());
+      if (!confirm('سيتم استبدال كل البيانات الحالية. متابعة؟')) return;
+      await importAll(data);
+      toast('تمت الاستعادة');
+      renderList(root);
+    } catch { toast('ملف غير صالح'); }
+  };
+  inp.click();
+}
+
+/* ---------- الاستيراد من Excel / CSV ---------- */
+function pickImport(root) {
+  const inp = h('input', { type: 'file', accept: '.xlsx,.csv,.txt' });
+  inp.onchange = async () => {
+    const file = inp.files[0];
+    if (!file) return;
+    try {
+      const table = await readTable(file);
+      let res = tableToAssets(table);
+      if (res.error) return toast(res.error, 6000);
+      if (!res.centers.length) {
+        const c = (prompt('الملف بلا عمود للمركز. اكتب اسم المركز الصحي لهذه الأجهزة:') || '').trim();
+        if (!c) return;
+        res = tableToAssets(table, c);
+      }
+      showImportPreview(root, res, file.name);
+    } catch (e) { toast('تعذّرت قراءة الملف: ' + (e.message || e), 6000); }
+  };
+  inp.click();
+}
+
+async function showImportPreview(root, res, fileName) {
+  const existing = await db.all('assets');
+  const seen = new Set(existing.flatMap(dupKeys));
+  const fresh = [], dups = [];
+  for (const a of res.assets) {
+    const keys = dupKeys(a);
+    if (keys.some(k => seen.has(k))) dups.push(a); else { fresh.push(a); keys.forEach(k => seen.add(k)); }
+  }
+  const perCenter = {};
+  fresh.forEach(a => { perCenter[a.center] = (perCenter[a.center] || 0) + 1; });
+  const noTag = fresh.filter(a => !a.tag).length;
+
+  root.replaceChildren(
+    h('h2', {}, 'معاينة الاستيراد'),
+    h('div', { class: 'card' },
+      h('div', { class: 'muted' }, fileName),
+      h('div', {}, `أجهزة جديدة: `, h('b', {}, fresh.length)),
+      h('div', {}, `مكررة (موجودة مسبقًا وستُتجاهل): `, h('b', {}, dups.length)),
+      h('div', {}, `سيُولَّد باركود تلقائي لـ `, h('b', {}, noTag), ' جهازًا بلا باركود'),
+      h('div', {}, `بلا رقم تسلسلي (NA): `, h('b', {}, fresh.filter(a => a.serial === 'NA').length)),
+      h('div', {}, `بلا موديل (NA): `, h('b', {}, fresh.filter(a => a.model === 'NA').length)),
+      h('h3', {}, 'حسب المركز'),
+      ...Object.entries(perCenter).map(([c, n]) => h('div', {}, `${c}: `, h('b', {}, n))),
+      res.unknownNames.length ? h('div', { class: 'notice' }, 'أسماء أصناف غير مصنّفة ستبقى كما هي (أضف لها قاعدة في importer.js): ' + res.unknownNames.map(([n, c]) => `${n} (${c})`).join('، ')) : null),
+    h('div', { class: 'row' },
+      h('button', {
+        class: 'btn', disabled: !fresh.length, onclick: async () => {
+          const all = [...existing];
+          const counters = {};
+          for (const a of fresh) {
+            if (!a.tag) {
+              const code = centerCode(a.center) || 'ASSET';
+              counters[code] ??= maxSeq(code, all);
+              a.tag = makeTag(code, ++counters[code]);
+            }
+            await db.put('assets', a);
+            all.push(a);
+          }
+          toast(`تم استيراد ${fresh.length} جهازًا`);
+          renderList(root);
+        },
+      }, `تأكيد استيراد ${fresh.length}`),
+      h('button', { class: 'btn alt', onclick: () => renderList(root) }, 'إلغاء')),
+  );
+}
+
+/* ---------- مسح الباركود ---------- */
+let scanStream = null, scanTimer = null;
+function stopScan() {
+  clearInterval(scanTimer); scanTimer = null;
+  scanStream?.getTracks().forEach(t => t.stop()); scanStream = null;
+}
+
+async function scan(root) {
+  if (!('BarcodeDetector' in window)) {
+    const code = prompt('المتصفح لا يدعم المسح الآلي. أدخل الباركود يدويًا:');
+    if (code) openByCode(root, code.trim());
+    return;
+  }
+  try {
+    const wanted = ['qr_code', 'code_128', 'code_39', 'ean_13', 'data_matrix', 'pdf417'];
+    const supported = await BarcodeDetector.getSupportedFormats();
+    const detector = new BarcodeDetector({ formats: wanted.filter(f => supported.includes(f)) });
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } } });
+    const video = h('video', { autoplay: true, playsinline: true, muted: true });
+    video.srcObject = scanStream;
+    root.replaceChildren(h('h2', {}, 'مسح باركود الجهاز'), video,
+      h('button', { class: 'btn alt', onclick: () => { stopScan(); renderList(root); } }, 'إلغاء'));
+    await video.play();
+    scanTimer = setInterval(async () => {
+      try {
+        const found = await detector.detect(video);
+        if (found.length) { const v = found[0].rawValue; stopScan(); openByCode(root, v); }
+      } catch { /* تجاهل */ }
+    }, 400);
+  } catch (e) {
+    stopScan();
+    toast('تعذّر تشغيل الكاميرا: ' + (e.message || e.name));
+  }
+}
+
+async function openByCode(root, code) {
+  const all = await db.all('assets');
+  const a = all.find(x => x.tag === code) || all.find(x => x.assetNo === code) || all.find(x => x.serial === code);
+  if (a) return renderDetail(root, a.id);
+  if (confirm(`لا يوجد جهاز بالرمز "${code}". إضافته الآن؟`)) renderForm(root, { tag: code });
+  else renderList(root);
+}
+
+/* ---------- نموذج الجهاز ---------- */
+async function renderForm(root, a = {}) {
+  const all = await db.all('assets');
+  const f = {};
+  const input = (key, label, attrs = {}) => {
+    f[key] = h('input', { value: a[key] ?? '', ...attrs });
+    return h('div', {}, h('label', {}, label), f[key]);
+  };
+  const names = [...new Map(CANON.map(c => [c[1], c[1]])).keys()];
+
+  f.category = select(CATEGORIES, a.category || '', 'اختر التصنيف');
+  f.status = select(a.status === DECOM ? [...STATUSES, DECOM] : STATUSES, a.status || 'يعمل');
+  f.tag = h('input', { value: a.tag ?? '', placeholder: 'الباركود الملصق على الجهاز' });
+  f.contract = select(['يوجد', 'لا يوجد'], a.contract || '', 'عقد الصيانة: غير محدد');
+  f.notes = h('textarea', { placeholder: 'ملاحظات' }); f.notes.value = a.notes || '';
+
+  const nameField = input('name', 'اسم الجهاز (الصنف) *', { list: 'dl-names', placeholder: 'اختر من القائمة أو اكتب' });
+  f.name.onchange = () => {
+    const c = canonicalName(f.name.value, '');
+    if (c.known) { f.name.value = c.name; if (!f.nameEn.value) f.nameEn.value = c.nameEn; if (!f.category.value) f.category.value = c.category; }
+  };
+
+  const genBtn = h('button', {
+    class: 'btn alt', type: 'button', onclick: () => {
+      const center = f.center.value.trim();
+      if (!center) return toast('اكتب اسم المركز أولًا');
+      const code = centerCode(center);
+      if (code) f.tag.value = makeTag(code, maxSeq(code, all) + 1);
+    },
+  }, 'توليد');
+
+  root.replaceChildren(
+    h('h2', {}, a.id ? 'تعديل جهاز' : 'جهاز جديد'),
+    h('datalist', { id: 'dl-names' }, ...names.map(n => h('option', { value: n }))),
+    h('datalist', { id: 'dl-centers' }, ...uniq(all.map(x => x.center)).map(n => h('option', { value: n }))),
+    h('datalist', { id: 'dl-depts' }, ...uniq(all.map(x => x.department)).map(n => h('option', { value: n }))),
+    h('div', { class: 'grid2' }, input('center', 'المركز الصحي *', { list: 'dl-centers' }), input('department', 'القسم', { list: 'dl-depts' })),
+    nameField,
+    h('div', { class: 'grid2' }, input('nameEn', 'الاسم بالإنجليزية'), h('div', {}, h('label', {}, 'التصنيف'), f.category)),
+    h('div', { class: 'grid2' }, input('manufacturer', 'الشركة الصانعة'), input('model', 'الموديل')),
+    h('div', { class: 'grid2' }, input('serial', 'الرقم التسلسلي'), input('assetNo', 'رقم الأصل (وزارة)')),
+    h('label', {}, 'الباركود (على الجهاز)'), h('div', { class: 'row' }, h('div', { class: 'grow' }, f.tag), genBtn),
+    h('label', {}, 'حالة الجهاز'), f.status,
+    h('h3', {}, 'التوريد والضمان'),
+    h('div', { class: 'grid2' }, input('supplyDate', 'تاريخ التوريد', { type: 'date' }), input('warrantyYears', 'سنوات الضمان', { type: 'number', min: 0, step: '0.5', inputmode: 'decimal' })),
+    h('div', { class: 'grid2' }, input('warrantyStart', 'بداية الضمان', { type: 'date' }), input('warrantyEnd', 'نهاية الضمان', { type: 'date' })),
+    h('div', { class: 'muted' }, 'اترك البداية فارغة لتساوي تاريخ التوريد، واترك النهاية فارغة لتُحسب من البداية وعدد السنوات.'),
+    h('label', {}, 'عقد الصيانة'), f.contract,
+    input('lifeYears', 'العمر الافتراضي للجهاز (سنوات) — يُستخدم عند التكهين', { type: 'number', min: 1, step: '0.5', inputmode: 'decimal' }),
+    h('h3', {}, 'المعايرة'),
+    h('div', { class: 'grid2' }, input('lastCal', 'تاريخ آخر معايرة', { type: 'date' }), input('calMonths', 'دورة المعايرة (أشهر)', { type: 'number', min: 1, inputmode: 'numeric' })),
+    h('label', {}, 'ملاحظات'), f.notes,
+    h('div', { class: 'row', style: 'margin-top:14px' },
+      h('button', {
+        class: 'btn', onclick: async () => {
+          const rec = { ...a };
+          for (const k of Object.keys(f)) rec[k] = f[k].value.trim();
+          if (!rec.name) return toast('اسم الجهاز مطلوب');
+          if (!rec.center) return toast('اسم المركز مطلوب');
+          for (const k of ['model', 'serial', 'manufacturer']) rec[k] = rec[k] || 'NA';
+          if (rec.tag && all.some(x => x.tag === rec.tag && x.id !== a.id)) return toast('هذا الباركود مستخدم لجهاز آخر');
+          if (rec.warrantyYears && !rec.warrantyStart && rec.supplyDate) rec.warrantyStart = rec.supplyDate;
+          if (rec.warrantyYears && rec.warrantyStart && !rec.warrantyEnd) rec.warrantyEnd = addMonths(rec.warrantyStart, Math.round(Number(rec.warrantyYears) * 12));
+          rec.nextCal = rec.lastCal && rec.calMonths ? addMonths(rec.lastCal, rec.calMonths) : '';
+          const id = await db.put('assets', rec);
+          toast('تم الحفظ');
+          renderDetail(root, a.id || id);
+        },
+      }, 'حفظ'),
+      h('button', { class: 'btn alt', onclick: () => (a.id ? renderDetail(root, a.id) : renderList(root)) }, 'إلغاء')),
+  );
+}
+
+/* ---------- تفاصيل الجهاز والسجل ---------- */
+async function renderDetail(root, id) {
+  const a = await db.get('assets', id);
+  if (!a) return renderList(root);
+  const nav = navFor(root); nav.id = id;
+  const logs = (await db.byIndex('logs', 'assetId', id)).sort((x, y) => y.date.localeCompare(x.date) || y.id - x.id);
+  const due = dueInfo(a), w = warrantyInfo(a), age = ageText(a);
+  const wo = openWOMap(logs).get(id);
+  const decom = a.status === DECOM;
+  const kv = (label, value) => (value ? h('div', {}, h('span', { class: 'muted' }, label + ': '), value) : null);
+
+  root.replaceChildren(
+    homeBar(nav),
+    h('h2', {}, wo ? woIcon(wo) : null, a.name),
+    decom ? h('div', { class: 'notice' }, `هذا الجهاز مكهّن${a.decomDate ? ' بتاريخ ' + a.decomDate : ''}.`) : null,
+    h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('span', { class: 'badge ' + statusCls(a.status) }, a.status || 'غير محدد'),
+        wo ? woBadge(wo) : null,
+        a.nextCal ? h('span', { class: 'badge ' + due.cls }, due.text) : null, w ? h('span', { class: 'badge ' + w.cls }, w.text) : null),
+      h('div', { style: 'height:8px' }),
+      kv('الاسم بالإنجليزية', a.nameEn), kv('التصنيف', a.category),
+      kv('المركز', a.center), kv('القسم', a.department),
+      kv('الشركة الصانعة', a.manufacturer), kv('الموديل', a.model), kv('الرقم التسلسلي', a.serial),
+      kv('الباركود', a.tag), kv('رقم الأصل (وزارة)', a.assetNo),
+      kv('تاريخ التوريد', a.supplyDate), kv('عمر الجهاز', age), kv('العمر الافتراضي', a.lifeYears && a.lifeYears + ' سنة'),
+      kv('سنوات الضمان', a.warrantyYears), kv('بداية الضمان', a.warrantyStart), kv('نهاية الضمان', a.warrantyEnd),
+      kv('عقد الصيانة', a.contract),
+      kv('آخر معايرة', a.lastCal), kv('دورة المعايرة', a.calMonths && a.calMonths + ' شهر'), kv('ملاحظات', a.notes)),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', onclick: () => renderLogForm(nav, a) }, '➕ تسجيل عملية'),
+      h('button', { class: 'btn', onclick: () => renderWOForm(nav, a) }, '🔧 فتح بلاغ / أمر عمل')),
+    h('div', { style: 'height:6px' }),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn alt', onclick: () => renderTransferForm(nav, a) }, '🔁 نقل الجهاز'),
+      decom ? null : h('button', { class: 'btn alt', onclick: () => renderDecomForm(nav, a) }, '🗄️ تكهين الجهاز'),
+      h('button', { class: 'btn alt', onclick: () => renderForm(root, a) }, 'تعديل'),
+      h('button', {
+        class: 'btn danger', onclick: async () => {
+          if (!confirm('حذف الجهاز وكل سجلاته؟')) return;
+          for (const l of logs) await db.del('logs', l.id);
+          await db.del('assets', a.id);
+          renderList(root);
+        },
+      }, 'حذف')),
+    h('h3', {}, `السجل (${logs.length})`),
+    ...logs.map(l => logCard(l, a, nav)),
+    ...(logs.length ? [] : [h('p', { class: 'muted' }, 'لا توجد سجلات بعد.')]),
+  );
 }
