@@ -26,6 +26,7 @@ const WO_AFTER = ['يعمل', 'تحت الصيانة', 'لا يعمل', 'خار�
 const daysSince = d => -daysUntil(d);
 const isOpenWO = l => l.type === 'wo' && l.status !== 'مغلق';
 const pad = n => String(n).padStart(4, '0');
+const put = (root, ...nodes) => root.replaceChildren(...nodes.filter(Boolean));   // يتجاهل null
 const fresh = id => db.get('assets', id);
 
 /* ---------- علامة المفك ---------- */
@@ -207,7 +208,7 @@ export function renderLogForm(nav, a, l = null) {
   const sync = () => { estBox.style.display = type.value === 'est' ? '' : 'none'; calBox.style.display = type.value === 'cal' ? '' : 'none'; };
   type.onchange = sync; sync();
 
-  root.replaceChildren(
+  put(root,
     navBar(nav),
     h('h2', {}, (l ? 'تعديل عملية: ' : 'تسجيل عملية: ') + a.name),
     h('label', {}, 'النوع'), type, h('label', {}, 'التاريخ'), date, h('label', {}, 'الفني'), tech,
@@ -253,7 +254,7 @@ export function renderWOForm(nav, a, l = null, opts = {}) {
   const sync = () => { closeBox.style.display = status.value === 'مغلق' ? '' : 'none'; };
   status.onchange = sync; sync();
 
-  root.replaceChildren(
+  put(root,
     navBar(nav),
     h('h2', {}, (l ? 'تعديل بلاغ: ' : 'فتح بلاغ عطل / أمر عمل: ') + a.name),
     h('div', { class: 'grid2' }, h('div', {}, h('label', {}, 'تاريخ البلاغ'), date), h('div', {}, h('label', {}, 'الأولوية'), priority)),
@@ -299,7 +300,7 @@ export async function renderTransferForm(nav, a, l = null) {
   const notes = h('textarea', { placeholder: 'ملاحظات' }); notes.value = l?.notes || '';
   const from = l ? { c: l.fromCenter, d: l.fromDept } : { c: a.center, d: a.department };
 
-  root.replaceChildren(
+  put(root,
     navBar(nav),
     h('h2', {}, (l ? 'تعديل نقل: ' : 'نقل جهاز: ') + a.name),
     h('datalist', { id: 'dl-tc' }, ...uniq(all.map(x => x.center)).map(n => h('option', { value: n }))),
@@ -346,7 +347,7 @@ export async function renderDecomForm(nav, a, l = null) {
     `البلاغات والأعطال خلال آخر 12 شهرًا: ${faults}`,
   ];
 
-  root.replaceChildren(
+  put(root,
     navBar(nav),
     h('h2', {}, (l ? 'تعديل تكهين: ' : 'تكهين جهاز: ') + a.name),
     h('div', { class: 'card' }, ...hints.map(t => h('div', { class: 'muted' }, t))),
