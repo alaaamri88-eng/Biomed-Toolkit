@@ -399,7 +399,7 @@ async function renderDetail(root, id) {
   const decom = a.status === DECOM;
   const kv = (label, value) => (value ? h('div', {}, h('span', { class: 'muted' }, label + ': '), value) : null);
 
-  root.replaceChildren(
+  root.replaceChildren(...[
     homeBar(nav),
     h('h2', {}, wo ? woIcon(wo) : null, a.name),
     decom ? h('div', { class: 'notice' }, `هذا الجهاز مكهّن${a.decomDate ? ' بتاريخ ' + a.decomDate : ''}.`) : null,
@@ -435,5 +435,5 @@ async function renderDetail(root, id) {
     h('h3', {}, `السجل (${logs.length})`),
     ...logs.map(l => logCard(l, a, nav)),
     ...(logs.length ? [] : [h('p', { class: 'muted' }, 'لا توجد سجلات بعد.')]),
-  );
+  ].filter(Boolean));
 }
