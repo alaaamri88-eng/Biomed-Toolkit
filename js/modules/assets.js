@@ -153,6 +153,7 @@ async function renderList(root) {
     h('div', { class: 'row' },
       h('button', { class: 'btn alt', onclick: async () => downloadJSON(`biomed-backup-${today()}.json`, await exportAll()) }, 'نسخة احتياطية JSON'),
       h('button', { class: 'btn alt', onclick: () => importBackup(root) }, 'استعادة نسخة'),
+      h('button', { class: 'btn alt', onclick: () => mergeBackup(root) }, 'دمج نسخة مركز'),
       h('button', {
         class: 'btn danger', onclick: async () => {
           if (!confirm('سيتم حذف كل الأجهزة والسجلات والقياسات نهائيًا. متابعة؟')) return;
@@ -201,6 +202,52 @@ function importBackup(root) {
       toast('تمت الاستعادة');
       renderList(root);
     } catch { toast('ملف غير صالح'); }
+  };
+  inp.click();
+}
+
+// دمج نسخة احتياطية (JSON) من مركز آخر دون مسح بياناتك:
+// جهاز موجود (يُطابَق بالباركود/رقم الأصل/التسلسلي) يُحدَّث من النسخة، وجهاز جديد يُضاف، والسجلات الناقصة تُضاف بلا تكرار.
+function mergeBackup(root) {
+  const inp = h('input', { type: 'file', accept: 'application/json,.json', multiple: true });
+  inp.onchange = async () => {
+    try {
+      const files = [...inp.files];
+      if (!files.length) return;
+      const datas = [];
+      for (const f of files) {
+        const d = JSON.parse(await f.text());
+        if (!Array.isArray(d.assets)) throw new Error('ملف غير صالح: ' + f.name);
+        datas.push(d);
+      }
+      const existing = await db.all('assets');
+      const logsAll = await db.all('logs');
+      const keyMap = new Map();
+      existing.forEach(a => dupKeys(a).forEach(k => keyMap.set(k, a)));
+      const sig = l => [l.assetId, l.type, l.date, l.notes || '', l.status || ''].join('|');
+      const seenLogs = new Set(logsAll.map(sig));
+      const plan = [];
+      let nNew = 0, nUpd = 0, nLogs = 0;
+      for (const d of datas) for (const a of d.assets) {
+        const match = dupKeys(a).map(k => keyMap.get(k)).find(Boolean);
+        plan.push({ a, match, logs: (d.logs || []).filter(l => l.assetId === a.id) });
+        if (match) nUpd++; else nNew++;
+      }
+      if (!confirm(`سيُضاف ${nNew} جهاز جديد ويُحدَّث ${nUpd} جهاز موجود من النسخ المختارة. متابعة؟`)) return;
+      for (const { a, match, logs } of plan) {
+        const rec = { ...a }; delete rec.id;
+        let id;
+        if (match) { rec.id = match.id; id = await db.put('assets', rec); }
+        else { id = await db.put('assets', rec); dupKeys({ ...rec, id }).forEach(k => keyMap.set(k, { ...rec, id })); }
+        for (const l of logs) {
+          const nl = { ...l, assetId: id }; delete nl.id;
+          if (seenLogs.has(sig(nl))) continue;
+          seenLogs.add(sig(nl)); await db.put('logs', nl); nLogs++;
+        }
+      }
+      toast(`تم الدمج: ${nNew} جديد، ${nUpd} محدّث، ${nLogs} سجل`, 5000);
+      renderList(root);
+    } catch (e) { toast('تعذّر الدمج: ' + (e.message || e), 5000); }
   };
   inp.click();
 }
