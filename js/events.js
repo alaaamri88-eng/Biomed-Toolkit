@@ -29,6 +29,55 @@ const pad = n => String(n).padStart(4, '0');
 const put = (root, ...nodes) => root.replaceChildren(...nodes.filter(Boolean));   // يتجاهل null
 const fresh = id => db.get('assets', id);
 
+/* ---------- التكلفة والمرفقات ---------- */
+export const money = v => (v === '' || v == null || isNaN(Number(v)) ? '' : Number(v).toLocaleString('en-US') + ' ريال');
+const numOrNull = el => (el.value === '' ? null : Number(el.value));
+const setNum = (rec, key, el) => { const n = numOrNull(el); if (n == null || n < 0) delete rec[key]; else rec[key] = n; };
+export const COST_RATIO = 0.5;       // نسبة تكلفة الصيانة إلى سعر الجهاز التي تُقترح عندها حالة «ارتفاع التكلفة»
+
+const MAX_PDF = 3 * 1024 * 1024;
+const readDataURL = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+async function readAttachment(file) {
+  if (file.type.startsWith('image/')) {      // تُضغط الصورة لتبقى النسخة الاحتياطية خفيفة
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      return { name: file.name.replace(/\.\w+$/, '') + '.jpg', type: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.72) };
+    } finally { URL.revokeObjectURL(url); }
+  }
+  if (file.type === 'application/pdf') {
+    if (file.size > MAX_PDF) throw new Error('حجم الملف أكبر من 3 ميجابايت: ' + file.name);
+    return { name: file.name, type: file.type, data: await readDataURL(file) };
+  }
+  throw new Error('المسموح: صور أو ملفات PDF');
+}
+async function openAttachment(att) {
+  const blob = await (await fetch(att.data)).blob();
+  window.open(URL.createObjectURL(blob), '_blank');
+}
+const attachRow = list => h('div', { class: 'row', style: 'margin-top:6px' },
+  ...list.map(a => h('button', { class: 'btn alt', style: 'padding:4px 10px;font-size:13px', onclick: e => { e.stopPropagation(); openAttachment(a); } }, '📎 ' + (a.name.length > 22 ? a.name.slice(0, 20) + '…' : a.name))));
+
+// حقل المرفقات: يعيد { el, get() }
+function attachField(existing = []) {
+  let items = [...existing];
+  const box = h('div');
+  const input = h('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true });
+  const draw = () => box.replaceChildren(...items.map((a, i) => h('div', { class: 'row between', style: 'margin:4px 0' },
+    h('span', {}, '📎 ' + a.name), h('button', { class: 'btn alt', type: 'button', style: 'padding:2px 10px', onclick: () => { items.splice(i, 1); draw(); } }, 'إزالة'))));
+  input.onchange = async () => {
+    for (const f of [...input.files]) {
+      try { items.push(await readAttachment(f)); } catch (e) { toast(e.message || 'تعذّرت قراءة الملف', 4000); }
+    }
+    input.value = ''; draw();
+  };
+  draw();
+  return { el: h('div', {}, h('label', {}, 'مرفقات (صور أو PDF، حتى 3 ميجابايت للملف)'), input, box), get: () => items };
+}
+
 /* ---------- علامة المفك ---------- */
 const SCREWDRIVER = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><g transform="rotate(-45 12 12)"><rect x="9" y="1.5" width="6" height="9" rx="2"/><rect x="11" y="10" width="2" height="10"/><path d="M10.6 20h2.8L12 23z"/></g></svg>';
 
@@ -83,9 +132,9 @@ function reportFor(l, a) {
       title: 'بلاغ عطل / أمر عمل', subtitle: a.name, ref: 'WO-' + pad(l.id),
       sections: [assetSection(a),
         { heading: 'تفاصيل البلاغ', rows: [['تاريخ البلاغ', l.date], ['الأولوية', l.priority], ['مقدّم البلاغ', l.reporter],
-          ['وصف العطل', l.notes], ['حالة البلاغ', l.status || 'مفتوح'],
+          ['وصف العطل', l.notes], ['التكلفة التقديرية للإصلاح', money(l.estCost)], ['حالة البلاغ', l.status || 'مفتوح'],
           ['المدة المنقضية', open ? ageLabel(Math.max(0, daysSince(l.date))) : '']] },
-        { heading: 'الإغلاق', rows: [['تاريخ الإغلاق', l.closeDate], ['الإجراء المتخذ', l.resolution], ['الفني المنفذ', l.tech],
+        { heading: 'الإغلاق', rows: [['تاريخ الإغلاق', l.closeDate], ['الإجراء المتخذ', l.resolution], ['التكلفة الفعلية', money(l.cost)], ['الفني المنفذ', l.tech],
           ['مدة الإصلاح', l.closeDate ? Math.max(0, daysSince(l.date) - daysSince(l.closeDate)) + ' يوم' : '']] }],
       signatures: ['مقدّم البلاغ', 'الفني المنفذ', 'مدير المركز الصحي'],
     };
@@ -113,7 +162,7 @@ function reportFor(l, a) {
     sections: [assetSection(a),
       { heading: 'تفاصيل العملية', rows: [['النوع', typeLabel(l.type)], ['التاريخ', l.date], ['الفني', l.tech],
         ...(l.type === 'est' ? [['مقاومة الأرضي', l.earth + ' Ω'], ['تيار التسرب', l.leakage + ' µA'], ['النتيجة', l.result]] : []),
-        ['ملاحظات', l.notes]] }],
+        ['التكلفة', money(l.cost)], ['ملاحظات', l.notes]] }],
     signatures: ['الفني', 'مهندس الأجهزة الطبية', 'مدير المركز الصحي'],
   };
 }
@@ -132,6 +181,8 @@ export function logCard(l, a, nav) {
       open ? woBadge(info) : h('span', { class: 'badge ok' }, 'مغلق'),
       l.priority && l.priority !== 'عادية' ? h('span', { class: 'badge bad' }, l.priority) : null));
     if (l.notes) body.push(h('div', {}, 'العطل: ' + l.notes));
+    if (l.estCost != null) body.push(h('div', { class: 'muted' }, 'التكلفة التقديرية: ' + money(l.estCost)));
+    if (l.cost != null) body.push(h('div', { class: 'muted' }, 'التكلفة الفعلية: ' + money(l.cost)));
     if (l.reporter) body.push(h('div', { class: 'muted' }, 'مقدّم البلاغ: ' + l.reporter));
     if (!open) body.push(h('div', { class: 'muted' }, `أُغلق في ${l.closeDate || '—'}${l.resolution ? ' · ' + l.resolution : ''}`));
   } else if (l.type === 'transfer') {
@@ -147,8 +198,10 @@ export function logCard(l, a, nav) {
     if (l.type === 'est') body.push(h('div', {}, `الأرضي: ${l.earth} Ω · التسرب: ${l.leakage} µA · `,
       h('span', { class: l.result === 'ناجح' ? 'pass' : 'fail' }, l.result)));
     if (l.tech) body.push(h('div', { class: 'muted' }, 'الفني: ' + l.tech));
+    if (l.cost != null) body.push(h('div', { class: 'muted' }, 'التكلفة: ' + money(l.cost)));
     if (l.notes) body.push(h('div', {}, l.notes));
   }
+  if (l.attachments?.length) body.push(attachRow(l.attachments));
   const edit = opts => {
     if (l.type === 'wo') return renderWOForm(nav, a, l, opts);
     if (l.type === 'transfer') return renderTransferForm(nav, a, l);
@@ -201,6 +254,8 @@ export function renderLogForm(nav, a, l = null) {
   const notes = h('textarea', { placeholder: 'ملاحظات، قطع غيار، أعطال...' }); notes.value = l?.notes || '';
   const earth = h('input', { type: 'number', step: '0.001', inputmode: 'decimal', value: l?.earth ?? '' });
   const leak = h('input', { type: 'number', step: '1', inputmode: 'decimal', value: l?.leakage ?? '' });
+  const cost = h('input', { type: 'number', min: 0, step: 'any', inputmode: 'decimal', placeholder: 'اختياري', value: l?.cost ?? '' });
+  const att = attachField(l?.attachments);
   const estBox = h('div', { class: 'card' },
     h('div', { class: 'muted' }, `الحدود الافتراضية: أرضي ≤ ${SAFETY_LIMITS.earthOhm} Ω ، تسرب ≤ ${SAFETY_LIMITS.leakageUA} µA (عدّلها في SAFETY_LIMITS)`),
     h('div', { class: 'grid2' }, h('div', {}, h('label', {}, 'مقاومة الأرضي (Ω)'), earth), h('div', {}, h('label', {}, 'تيار التسرب (µA)'), leak)));
@@ -212,13 +267,14 @@ export function renderLogForm(nav, a, l = null) {
     navBar(nav),
     h('h2', {}, (l ? 'تعديل عملية: ' : 'تسجيل عملية: ') + a.name),
     h('label', {}, 'النوع'), type, h('label', {}, 'التاريخ'), date, h('label', {}, 'الفني'), tech,
-    estBox, calBox, h('label', {}, 'ملاحظات'), notes,
+    estBox, calBox, h('label', {}, 'التكلفة (ريال)'), cost, h('label', {}, 'ملاحظات'), notes, att.el,
     h('div', { class: 'row', style: 'margin-top:14px' },
       h('button', {
         class: 'btn', onclick: async () => {
           const rec = { ...(l || {}), assetId: a.id, type: type.value, date: date.value, tech: tech.value.trim(), notes: notes.value.trim() };
           if (!rec.date) return toast('التاريخ مطلوب');
           delete rec.earth; delete rec.leakage; delete rec.result;
+          setNum(rec, 'cost', cost); rec.attachments = att.get(); if (!rec.attachments.length) delete rec.attachments;
           if (rec.type === 'est') {
             if (earth.value === '' || leak.value === '') return toast('أدخل قيم الفحص');
             rec.earth = Number(earth.value); rec.leakage = Number(leak.value);
@@ -241,6 +297,9 @@ export function renderWOForm(nav, a, l = null, opts = {}) {
   const priority = h('select', {}, ...PRIORITIES.map(p => h('option', { value: p }, p))); priority.value = l?.priority || 'عادية';
   const reporter = h('input', { placeholder: 'اسم مقدّم البلاغ', value: l?.reporter || '' });
   const desc = h('textarea', { placeholder: 'وصف العطل / المشكلة *' }); desc.value = l?.notes || '';
+  const estCost = h('input', { type: 'number', min: 0, step: 'any', inputmode: 'decimal', placeholder: 'اختياري', value: l?.estCost ?? '' });
+  const realCost = h('input', { type: 'number', min: 0, step: 'any', inputmode: 'decimal', placeholder: 'اختياري', value: l?.cost ?? '' });
+  const att = attachField(l?.attachments);
   const stopped = h('input', { type: 'checkbox' });
   const status = h('select', {}, h('option', { value: 'مفتوح' }, 'مفتوح'), h('option', { value: 'مغلق' }, 'مغلق'));
   status.value = opts.close ? 'مغلق' : l?.status || 'مفتوح';
@@ -250,7 +309,8 @@ export function renderWOForm(nav, a, l = null, opts = {}) {
   const after = h('select', {}, ...WO_AFTER.map(s => h('option', { value: s }, s))); after.value = 'يعمل';
   const closeBox = h('div', { class: 'card' },
     h('label', {}, 'تاريخ الإغلاق'), closeDate, h('label', {}, 'الإجراء المتخذ'), resolution,
-    h('label', {}, 'الفني المنفذ'), tech, h('label', {}, 'حالة الجهاز بعد الإغلاق'), after);
+    h('label', {}, 'الفني المنفذ'), tech, h('label', {}, 'التكلفة الفعلية للإصلاح (ريال)'), realCost,
+    att.el, h('label', {}, 'حالة الجهاز بعد الإغلاق'), after);
   const sync = () => { closeBox.style.display = status.value === 'مغلق' ? '' : 'none'; };
   status.onchange = sync; sync();
 
@@ -260,6 +320,7 @@ export function renderWOForm(nav, a, l = null, opts = {}) {
     h('div', { class: 'grid2' }, h('div', {}, h('label', {}, 'تاريخ البلاغ'), date), h('div', {}, h('label', {}, 'الأولوية'), priority)),
     h('label', {}, 'مقدّم البلاغ'), reporter,
     h('label', {}, 'وصف العطل *'), desc,
+    h('label', {}, 'التكلفة التقديرية للإصلاح (ريال)'), estCost,
     l ? null : h('label', { class: 'row', style: 'margin:10px 0' }, stopped, 'الجهاز متوقف عن العمل (تحويل حالته إلى «لا يعمل»)'),
     h('label', {}, 'حالة البلاغ'), status, closeBox,
     h('div', { class: 'notice' }, `البلاغ المفتوح يظهر في القائمة الرئيسية بعلامة مفك: أصفر، ثم أحمر بعد ${WO_RED_DAYS} أيام.`),
@@ -274,6 +335,9 @@ export function renderWOForm(nav, a, l = null, opts = {}) {
             if (rec.closeDate < rec.date) return toast('تاريخ الإغلاق قبل تاريخ البلاغ');
             localStorage.setItem('tech', rec.tech);
           } else { delete rec.closeDate; delete rec.resolution; }
+          setNum(rec, 'estCost', estCost);
+          if (rec.status === 'مغلق') { setNum(rec, 'cost', realCost); rec.attachments = att.get(); if (!rec.attachments.length) delete rec.attachments; }
+          else { delete rec.cost; }
           await db.put('logs', rec);
           const cur = await fresh(a.id);
           if (cur && cur.status !== 'مكهّن') {
@@ -336,8 +400,10 @@ export async function renderDecomForm(nav, a, l = null) {
   const yearAgo = addMonths(today(), -12);
   const faults = logs.filter(x => (x.type === 'wo' || x.type === 'cm') && x.date >= yearAgo).length;
   const ageYears = a.supplyDate ? -daysUntil(a.supplyDate) / 365.25 : null;
+  const spent = logs.reduce((t, x) => t + (Number(x.cost) || 0), 0);
+  const ratio = a.price && spent ? spent / Number(a.price) : 0;
   const lifeOver = a.lifeYears && ageYears != null && ageYears >= Number(a.lifeYears);
-  const suggested = l ? new Set(l.criteria || []) : new Set([lifeOver && DECOM_CRITERIA[0], faults >= 3 && DECOM_CRITERIA[1]].filter(Boolean));
+  const suggested = l ? new Set(l.criteria || []) : new Set([lifeOver && DECOM_CRITERIA[0], faults >= 3 && DECOM_CRITERIA[1], ratio >= COST_RATIO && DECOM_CRITERIA[3]].filter(Boolean));
   const boxes = DECOM_CRITERIA.map(c => { const i = h('input', { type: 'checkbox' }); i.checked = suggested.has(c); return [c, i]; });
   const date = h('input', { type: 'date', value: l?.date || today() });
   const approver = h('input', { placeholder: 'اسم المعتمد / لجنة التكهين', value: l?.approver || '' });
@@ -345,6 +411,7 @@ export async function renderDecomForm(nav, a, l = null) {
   const hints = [
     a.lifeYears ? `العمر الافتراضي: ${a.lifeYears} سنة${ageYears != null ? ` · عمر الجهاز الحالي: ${ageYears.toFixed(1)} سنة` : ''}` : 'لم يُحدَّد العمر الافتراضي للجهاز (يمكن إضافته من «تعديل»).',
     `البلاغات والأعطال خلال آخر 12 شهرًا: ${faults}`,
+    spent ? `إجمالي تكلفة الصيانة والإصلاح: ${money(spent)}${ratio ? ` (${Math.round(ratio * 100)}% من سعر الجهاز)` : a.price ? '' : ' — سعر الجهاز غير مسجّل'}` : 'لا توجد تكاليف مسجّلة.',
   ];
 
   put(root,
