@@ -1,7 +1,7 @@
 // وحدة الأجهزة: مراكز متعددة، أقسام، ضمان، حالة الجهاز، باركود، استيراد Excel/CSV، صيانة ومعايرة وفحص كهربائي.
 import { db, exportAll, importAll } from '../db.js';
 import { h, toast, today, addMonths, daysUntil, downloadJSON } from '../util.js';
-import { LOG_TYPES, SAFETY_LIMITS, typeLabel, openWOMap, woIcon, woBadge, logCard, homeBar, renderLogForm, renderWOForm, renderTransferForm, renderDecomForm } from '../events.js';
+import { money, LOG_TYPES, SAFETY_LIMITS, typeLabel, openWOMap, woIcon, woBadge, logCard, homeBar, renderLogForm, renderWOForm, renderTransferForm, renderDecomForm } from '../events.js';
 import { downloadXLSX } from '../xlsx.js';
 import { STATUSES, CATEGORIES, CANON, canonicalName, readTable, tableToAssets, dupKeys, ASSET_CSV_COLUMNS } from '../importer.js';
 
@@ -170,7 +170,20 @@ async function renderList(root) {
 /* ---------- تصدير ---------- */
 async function exportAssetsXLSX() {
   const assets = await db.all('assets');
-  downloadXLSX(`devices-${today()}.xlsx`, [ASSET_CSV_COLUMNS.map(c => c[1]), ...assets.map(a => ASSET_CSV_COLUMNS.map(([k]) => a[k] ?? ''))], 'الأجهزة');
+  const logs = await db.all('logs');
+  const stat = {};
+  for (const l of logs) {
+    const s = (stat[l.assetId] ??= { faults: 0, cost: 0 });
+    if (l.type === 'wo' || l.type === 'cm') s.faults++;
+    s.cost += Number(l.cost) || 0;
+  }
+  const extra = ['الحالة بعد التكهين/ملاحظة', 'سعر الجهاز', 'العمر الافتراضي (سنة)', 'عدد البلاغات والأعطال', 'إجمالي تكلفة الصيانة', 'نسبة التكلفة إلى السعر %'];
+  downloadXLSX(`devices-${today()}.xlsx`, [[...ASSET_CSV_COLUMNS.map(c => c[1]), ...extra.slice(1)],
+    ...assets.map(a => {
+      const s = stat[a.id] || { faults: 0, cost: 0 };
+      return [...ASSET_CSV_COLUMNS.map(([k]) => a[k] ?? ''), a.price ?? '', a.lifeYears ?? '', s.faults, s.cost || '',
+        a.price && s.cost ? Math.round(s.cost / Number(a.price) * 100) : ''];
+    })], 'الأجهزة');
 }
 
 function downloadTemplate() {
@@ -181,13 +194,13 @@ function downloadTemplate() {
 async function exportLogsXLSX() {
   const assets = await db.all('assets'), logs = await db.all('logs');
   const byId = Object.fromEntries(assets.map(a => [a.id, a]));
-  const rows = [['المركز', 'القسم', 'الجهاز', 'الباركود', 'الرقم التسلسلي', 'التاريخ', 'النوع', 'الفني', 'ملاحظات', 'مقاومة الأرضي Ω', 'تيار التسرب µA', 'النتيجة', 'حالة البلاغ', 'تاريخ الإغلاق', 'الإجراء المتخذ', 'من', 'إلى', 'معايير التكهين']];
+  const rows = [['المركز', 'القسم', 'الجهاز', 'الباركود', 'الرقم التسلسلي', 'التاريخ', 'النوع', 'الفني', 'ملاحظات', 'مقاومة الأرضي Ω', 'تيار التسرب µA', 'النتيجة', 'حالة البلاغ', 'تاريخ الإغلاق', 'الإجراء المتخذ', 'من', 'إلى', 'معايير التكهين', 'التكلفة التقديرية', 'التكلفة الفعلية / العملية', 'عدد المرفقات']];
   for (const l of logs) {
     const a = byId[l.assetId] || {};
     rows.push([a.center, a.department, a.name, a.tag, a.serial, l.date, typeLabel(l.type), l.tech, l.notes, l.earth, l.leakage, l.result,
       l.type === 'wo' ? l.status : '', l.closeDate, l.resolution,
       l.type === 'transfer' ? [l.fromCenter, l.fromDept].filter(Boolean).join(' / ') : '', l.type === 'transfer' ? [l.toCenter, l.toDept].filter(Boolean).join(' / ') : '',
-      (l.criteria || []).join('، ')]);
+      (l.criteria || []).join('، '), l.estCost ?? '', l.cost ?? '', l.attachments?.length || '']);
   }
   downloadXLSX(`maintenance-log-${today()}.xlsx`, rows, 'سجل الصيانة');
 }
@@ -410,6 +423,7 @@ async function renderForm(root, a = {}) {
     h('div', { class: 'grid2' }, input('warrantyStart', 'بداية الضمان', { type: 'date' }), input('warrantyEnd', 'نهاية الضمان', { type: 'date' })),
     h('div', { class: 'muted' }, 'اترك البداية فارغة لتساوي تاريخ التوريد، واترك النهاية فارغة لتُحسب من البداية وعدد السنوات.'),
     h('label', {}, 'عقد الصيانة'), f.contract,
+    input('price', 'سعر الجهاز (ريال)', { type: 'number', min: 0, step: 'any', inputmode: 'decimal' }),
     input('lifeYears', 'العمر الافتراضي للجهاز (سنوات) — يُستخدم عند التكهين', { type: 'number', min: 1, step: '0.5', inputmode: 'decimal' }),
     h('h3', {}, 'المعايرة'),
     h('div', { class: 'grid2' }, input('lastCal', 'تاريخ آخر معايرة', { type: 'date' }), input('calMonths', 'دورة المعايرة (أشهر)', { type: 'number', min: 1, inputmode: 'numeric' })),
@@ -443,6 +457,9 @@ async function renderDetail(root, id) {
   const logs = (await db.byIndex('logs', 'assetId', id)).sort((x, y) => y.date.localeCompare(x.date) || y.id - x.id);
   const due = dueInfo(a), w = warrantyInfo(a), age = ageText(a);
   const wo = openWOMap(logs).get(id);
+  const spent = logs.reduce((t, l) => t + (Number(l.cost) || 0), 0);
+  const faults = logs.filter(l => l.type === 'wo' || l.type === 'cm').length;
+  const ratio = a.price && spent ? Math.round(spent / Number(a.price) * 100) : null;
   const decom = a.status === DECOM;
   const kv = (label, value) => (value ? h('div', {}, h('span', { class: 'muted' }, label + ': '), value) : null);
 
@@ -461,7 +478,8 @@ async function renderDetail(root, id) {
       kv('الباركود', a.tag), kv('رقم الأصل (وزارة)', a.assetNo),
       kv('تاريخ التوريد', a.supplyDate), kv('عمر الجهاز', age), kv('العمر الافتراضي', a.lifeYears && a.lifeYears + ' سنة'),
       kv('سنوات الضمان', a.warrantyYears), kv('بداية الضمان', a.warrantyStart), kv('نهاية الضمان', a.warrantyEnd),
-      kv('عقد الصيانة', a.contract),
+      kv('عقد الصيانة', a.contract), kv('سعر الجهاز', money(a.price)),
+      kv('عدد البلاغات والأعطال', faults || ''), kv('إجمالي تكلفة الصيانة', money(spent || '')), kv('نسبة التكلفة إلى سعر الجهاز', ratio != null ? ratio + '%' : ''),
       kv('آخر معايرة', a.lastCal), kv('دورة المعايرة', a.calMonths && a.calMonths + ' شهر'), kv('ملاحظات', a.notes)),
     h('div', { class: 'row' },
       h('button', { class: 'btn', onclick: () => renderLogForm(nav, a) }, '➕ تسجيل عملية'),
