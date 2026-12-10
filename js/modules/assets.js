@@ -313,7 +313,7 @@ async function showImportPreview(root, res, fileName) {
     h('div', { class: 'row' },
       h('button', {
         class: 'btn', disabled: !fresh.length, onclick: async () => {
-          const all = [...existing];
+          const all = [...existing, ...fresh];   // يشمل الباركودات الموجودة في الملف حتى لا يتكرر الرقم المولَّد
           const counters = {};
           for (const a of fresh) {
             if (!a.tag) {
