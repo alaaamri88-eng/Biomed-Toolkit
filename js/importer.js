@@ -294,18 +294,26 @@ export function tableToAssets(table, defaultCenter = '') {
       supplyDate: normDate(o.supplyDate),
       warrantyYears: /^\d+(\.\d+)?$/.test(clean(o.warrantyYears)) ? clean(o.warrantyYears) : '',
       warrantyStart: normDate(o.warrantyStart), warrantyEnd: normDate(o.warrantyEnd),
-      contract: /^يوجد$|^نعم$|^yes$/i.test(clean(o.contract)) ? 'يوجد' : (clean(o.contract) ? 'لا يوجد' : ''),
+      contract: /^(يوجد|نعم|yes|داخل)/i.test(clean(o.contract)) ? 'يوجد' : (clean(o.contract) ? 'لا يوجد' : ''),
       lastCal: normDate(o.lastCal), calMonths: /^\d+$/.test(clean(o.calMonths)) ? clean(o.calMonths) : '',
       nextCal: '', notes: clean(o.notes),
       srcNo: clean(o.srcNo),
     };
+    // نص إضافي في عمود العقد (مثل «يوجد مع شركة كذا») يُحفظ في الملاحظات
+    const ct = clean(o.contract);
+    if (a.contract === 'يوجد' && ct && !/^(يوجد|نعم|yes)$/i.test(ct)) a.notes = [a.notes, 'عقد الصيانة: ' + ct].filter(Boolean).join(' — ');
     if (a.lastCal && a.calMonths) a.nextCal = addMonths(a.lastCal, a.calMonths);
     if (a.warrantyYears && !a.warrantyStart && a.supplyDate) a.warrantyStart = a.supplyDate;
     if (a.warrantyYears && a.warrantyStart && !a.warrantyEnd) a.warrantyEnd = addMonths(a.warrantyStart, Math.round(Number(a.warrantyYears) * 12));
     assets.push(a);
   }
+  // باركود مكرر في الملف (مثل كتابة رمز المركز «MMN» فقط لكل الأجهزة) لا يصلح كباركود فريد: يُتجاهل ويُولَّد بدلًا منه
+  const tagCount = new Map();
+  assets.forEach(a => { if (a.tag) tagCount.set(a.tag, (tagCount.get(a.tag) || 0) + 1); });
+  let dupTags = 0;
+  assets.forEach(a => { if (a.tag && tagCount.get(a.tag) > 1) { a.tag = ''; dupTags++; } });
   const centers = [...new Set(assets.map(a => a.center).filter(Boolean))];
-  return { assets, skipped, unknownNames: [...unknown], centers };
+  return { assets, skipped, unknownNames: [...unknown], centers, dupTags };
 }
 
 // مفاتيح تمنع تكرار الاستيراد.
