@@ -8,8 +8,8 @@ export const REMIND_DAYS = 5;
 const KEY = 'mailCfg';
 
 export function mailCfg() {
-  try { const c = JSON.parse(localStorage.getItem(KEY) || '{}'); return { maint: c.maint || '', managers: c.managers || {} }; }
-  catch { return { maint: '', managers: {} }; }
+  try { const c = JSON.parse(localStorage.getItem(KEY) || '{}'); return { maint: c.maint || '', managers: c.managers || {}, mode: c.mode || 'mailto' }; }
+  catch { return { maint: '', managers: {}, mode: 'mailto' }; }
 }
 const saveCfg = c => localStorage.setItem(KEY, JSON.stringify(c));
 export function renameMailCenter(oldName, newName) {
@@ -27,6 +27,15 @@ const daysSince = d => -daysUntil(d);
 export const lastMail = l => (l.mails && l.mails.length ? l.mails[l.mails.length - 1] : null);
 // يحتاج تذكيرًا: بلاغ مفتوح أُرسل سابقًا وانقضت 5 أيام أو أكثر على آخر إرسال
 export const needsReminder = l => l.type === 'wo' && l.status !== 'مغلق' && !!lastMail(l) && daysSince(lastMail(l).date) >= REMIND_DAYS;
+
+// أنواع الروابط: mailto (تطبيق البريد الافتراضي) | gmail (Gmail على الويب) | outlook (Outlook على الويب)
+export const MAIL_MODES = { mailto: 'تطبيق البريد الافتراضي في الجهاز', gmail: 'Gmail على الويب (يفتح نافذة رسالة جاهزة)', outlook: 'Outlook على الويب' };
+const enc = encodeURIComponent;
+function linkFor(mode, to, cc, subject, body) {
+  if (mode === 'gmail') return `https://mail.google.com/mail/?view=cm&fs=1&to=${enc(to)}${cc ? '&cc=' + enc(cc) : ''}&su=${enc(subject)}&body=${enc(body)}`;
+  if (mode === 'outlook') return `https://outlook.office.com/mail/deeplink/compose?to=${enc(to)}${cc ? '&cc=' + enc(cc) : ''}&subject=${enc(subject)}&body=${enc(body)}`;
+  return `mailto:${to}?${cc ? 'cc=' + cc + '&' : ''}subject=${enc(subject)}&body=${enc(body)}`;
+}
 
 export function woMailUrl(l, a, reminder) {
   const cfg = mailCfg();
@@ -47,13 +56,9 @@ export function woMailUrl(l, a, reminder) {
       l.estCost != null ? `التكلفة التقديرية: ${l.estCost} ريال` : null,
       '', 'أُرسل من نظام «أدوات الهندسة الطبية».',
     ];
-    const q = new URLSearchParams();
-    const cc = cfg.managers[a.center];
-    if (cc) q.set('cc', split(cc).join(','));
-    q.set('subject', `${reminder ? 'تذكير: ' : ''}بلاغ عطل ${ref} - ${a.name || ''} - ${a.center || ''}`);
-    q.set('body', lines.filter(x => x !== null).join('\r\n'));
-    // URLSearchParams يستخدم + للمسافة؛ البريد يحتاج %20
-    return `mailto:${split(cfg.maint).join(',')}?${q.toString().replace(/\+/g, '%20')}`;
+    const cc = split(cfg.managers[a.center] || '').join(',');
+    const subject = `${reminder ? 'تذكير: ' : ''}بلاغ عطل ${ref} - ${a.name || ''} - ${a.center || ''}`;
+    return linkFor(cfg.mode, split(cfg.maint).join(','), cc, subject, lines.filter(x => x !== null).join('\r\n'));
   };
   let url = build(300);
   if (url.length > 1900) url = build(80);    // بعض برامج البريد تقطع الروابط الطويلة
@@ -69,7 +74,9 @@ export async function sendWO(l, a, reminder = false) {
   if (!fresh) return false;
   fresh.mails = [...(fresh.mails || []), { date: today(), reminder: !!reminder }];
   await db.put('logs', fresh);
-  location.href = woMailUrl(fresh, a, reminder);
+  const url = woMailUrl(fresh, a, reminder);
+  if (cfg.mode === 'mailto') location.href = url;
+  else if (!window.open(url, '_blank')) location.href = url;     // إن مُنعت النافذة المنبثقة
   return true;
 }
 
@@ -77,12 +84,16 @@ export async function renderMailSettings(root, back) {
   const assets = await db.all('assets');
   const centers = [...new Set(assets.map(a => a.center).filter(Boolean))].sort((x, y) => x.localeCompare(y, 'ar'));
   const cfg = mailCfg();
+  const mode = h('select', {}, ...Object.entries(MAIL_MODES).map(([k, v]) => h('option', { value: k }, v)));
+  mode.value = cfg.mode;
   const maint = h('input', { type: 'email', multiple: true, placeholder: 'maintenance@example.com', value: cfg.maint, dir: 'ltr' });
   const rows = centers.map(c => [c, h('input', { type: 'email', multiple: true, placeholder: 'بريد مدير المركز', value: cfg.managers[c] || '', dir: 'ltr' })]);
   root.replaceChildren(
     h('div', { class: 'row', style: 'margin-bottom:8px' }, h('button', { class: 'btn alt', onclick: back }, '🏠 الرئيسية')),
     h('h2', {}, '✉️ إعدادات الإيميل'),
     h('div', { class: 'notice' }, 'تُحفظ هذه العناوين في هذا الجهاز فقط. عند الضغط على «إرسال بالإيميل» يفتح تطبيق البريد برسالة جاهزة وتضغط أنت «إرسال». يمكن كتابة أكثر من بريد مفصولة بفاصلة.'),
+    h('label', {}, 'طريقة فتح الرسالة'), mode,
+    h('div', { class: 'muted' }, 'إن كان الضغط على «إرسال بالإيميل» لا يفتح نافذة رسالة جاهزة، اختر Gmail على الويب.'),
     h('label', {}, 'بريد فريق الصيانة (مشترك لكل المراكز)'), maint,
     h('h3', {}, 'بريد مدير كل مركز (نسخة CC)'),
     ...rows.map(([c, i]) => h('div', {}, h('label', {}, c), i)),
@@ -92,7 +103,7 @@ export async function renderMailSettings(root, back) {
           const all = [maint, ...rows.map(r => r[1])];
           const bad = all.flatMap(i => split(i.value)).find(x => !okMail(x));
           if (bad) return toast('بريد غير صحيح: ' + bad, 4000);
-          saveCfg({ maint: split(maint.value).join(', '), managers: Object.fromEntries(rows.map(([c, i]) => [c, split(i.value).join(', ')]).filter(([, v]) => v)) });
+          saveCfg({ mode: mode.value, maint: split(maint.value).join(', '), managers: Object.fromEntries(rows.map(([c, i]) => [c, split(i.value).join(', ')]).filter(([, v]) => v)) });
           toast('تم حفظ الإعدادات');
           back();
         },
