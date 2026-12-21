@@ -3,19 +3,25 @@ import { db, exportAll, importAll } from '../db.js';
 import { h, toast, today, addMonths, daysUntil, downloadJSON } from '../util.js';
 import { money, LOG_TYPES, SAFETY_LIMITS, typeLabel, openWOMap, woIcon, woBadge, logCard, homeBar, renderLogForm, renderWOForm, renderTransferForm, renderDecomForm } from '../events.js';
 import { downloadXLSX } from '../xlsx.js';
+import { renderMailSettings, needsReminder, renameMailCenter } from '../mail.js';
 import { STATUSES, CATEGORIES, CANON, canonicalName, readTable, tableToAssets, dupKeys, ASSET_CSV_COLUMNS } from '../importer.js';
 
 export { SAFETY_LIMITS };
 const DECOM = 'مكهّن';           // حالة الجهاز بعد التكهين (يُخفى من القائمة افتراضيًا)
 const WO_FILTER = '__wo';        // قيمة فلتر «بلاغات مفتوحة»
+const REMIND_FILTER = '__remind';   // بلاغات تحتاج تذكيرًا بالإيميل
 
 const PAGE = 60;
-const ui = { center: '', dept: '', status: '', q: '', limit: PAGE };   // يبقى الفلتر عند الرجوع للقائمة
+const ui = { center: '', dept: '', status: '', category: '', q: '', limit: PAGE };   // يبقى الفلتر عند الرجوع للقائمة
 
 /* ---------- أدوات مساعدة ---------- */
 const statusCls = s => ({ 'يعمل': 'ok', 'لا يعمل': 'bad', 'خارج الخدمة': 'bad', 'تحت الصيانة': 'warn' }[s] || '');
 const navFor = root => ({ root, detail: id => renderDetail(root, id), list: () => renderList(root) });
 const has = v => v && v !== 'NA';
+
+// الأثاث الطبي وما يُعلَّم «لا يخضع للمعايرة» لا تُحسب له مواعيد معايرة
+const calExempt = a => a.noCal === 'نعم' || a.category === 'أثاث طبي';
+const calOn = a => !!a.nextCal && !calExempt(a);
 
 function dueInfo(a) {
   if (!a.nextCal) return { cls: '', text: 'بلا جدولة معايرة' };
@@ -77,16 +83,34 @@ export const assetsModule = {
 async function renderList(root) {
   root.replaceChildren();
   const assets = await db.all('assets');
-  const woMap = openWOMap(await db.all('logs'));
+  const allLogs = await db.all('logs');
+  const woMap = openWOMap(allLogs);
+  const remindSet = new Set(allLogs.filter(needsReminder).map(l => l.assetId));
 
   const centerSel = select(uniq(assets.map(a => a.center)), ui.center, 'كل المراكز');
   const deptSel = select([], '', 'كل الأقسام');
+  const catSel = h('select', {}, h('option', { value: '' }, 'كل التصنيفات'),
+    ...CATEGORIES.filter(c => assets.some(a => a.category === c)).map(c => h('option', { value: c }, c)));
+  catSel.value = ui.category;
   const statusSel = h('select', {}, h('option', { value: '' }, 'كل الحالات (بدون المكهّن)'),
-    h('option', { value: WO_FILTER }, '🔧 بلاغات مفتوحة'), ...[...STATUSES, DECOM].map(o => h('option', { value: o }, o)));
+    h('option', { value: WO_FILTER }, '🔧 بلاغات مفتوحة'), h('option', { value: REMIND_FILTER }, '🔔 بلاغات تحتاج تذكيرًا'), ...[...STATUSES, DECOM].map(o => h('option', { value: o }, o)));
   statusSel.value = ui.status;
   const search = h('input', { type: 'search', placeholder: 'بحث بالاسم أو الباركود أو الرقم التسلسلي أو رقم الأصل', value: ui.q });
   const summary = h('div', { class: 'stats' });
   const list = h('div');
+  const bulk = h('div');
+  const bulkBox = () => {
+    bulk.replaceChildren();
+    if (!ui.category || ui.category === 'أثاث طبي') return;
+    bulk.append(h('button', {
+      class: 'btn alt', style: 'margin-top:8px;font-size:13px', onclick: async () => {
+        const targets = assets.filter(a => a.category === ui.category && (!ui.center || a.center === ui.center));
+        if (!confirm(`تعليم ${targets.length} جهاز من تصنيف «${ui.category}»${ui.center ? ' في ' + ui.center : ''} بأنها لا تخضع للمعايرة؟`)) return;
+        for (const a of targets) { a.noCal = 'نعم'; await db.put('assets', a); }
+        toast('تم'); renderList(root);
+      },
+    }, `🚫 استثناء كل أجهزة «${ui.category}» من المعايرة`));
+  };
 
   const fillDepts = () => {
     const inCenter = assets.filter(a => !ui.center || a.center === ui.center);
@@ -99,12 +123,13 @@ async function renderList(root) {
     const q = ui.q.trim().toLowerCase();
     const rows = assets.filter(a =>
       (!ui.center || a.center === ui.center) && (!ui.dept || a.department === ui.dept) &&
-      (ui.status === WO_FILTER ? woMap.has(a.id) : ui.status ? a.status === ui.status : a.status !== DECOM) &&
+      (!ui.category || a.category === ui.category) &&
+      (ui.status === WO_FILTER ? woMap.has(a.id) : ui.status === REMIND_FILTER ? remindSet.has(a.id) : ui.status ? a.status === ui.status : a.status !== DECOM) &&
       (!q || [a.name, a.nameEn, a.model, a.manufacturer, a.serial, a.tag, a.assetNo, a.department].join(' ').toLowerCase().includes(q)))
       .sort((x, y) => (x.center || '').localeCompare(y.center || '', 'ar') || (x.department || '').localeCompare(y.department || '', 'ar') || (x.name || '').localeCompare(y.name || '', 'ar'));
 
     const bad = rows.filter(a => a.status === 'لا يعمل' || a.status === 'خارج الخدمة').length;
-    const late = rows.filter(a => a.nextCal && daysUntil(a.nextCal) < 0).length;
+    const late = rows.filter(a => calOn(a) && daysUntil(a.nextCal) < 0).length;
     const warn = rows.filter(a => a.warrantyEnd && daysUntil(a.warrantyEnd) >= 0 && daysUntil(a.warrantyEnd) <= 90).length;
     const wos = rows.filter(a => woMap.has(a.id)).length;
     summary.replaceChildren(
@@ -112,6 +137,8 @@ async function renderList(root) {
       h('div', {}, h('b', {}, bad), 'معطّل / خارج الخدمة'),
       h('div', {}, h('b', {}, late), 'معايرة متأخرة'),
       h('div', { style: 'grid-column:1/-1' }, h('b', {}, wos), 'جهاز عليه بلاغ مفتوح'));
+    const nRemind = rows.filter(a => remindSet.has(a.id)).length;
+    if (nRemind) summary.append(h('div', { style: 'grid-column:1/-1;cursor:pointer', onclick: () => { ui.status = REMIND_FILTER; statusSel.value = ui.status; draw(); } }, h('b', {}, nRemind), '🔔 جهاز عليه بلاغ يحتاج تذكيرًا بالإيميل'));
     if (warn) summary.append(h('div', { style: 'grid-column:1/-1' }, h('b', {}, warn), 'ضمان ينتهي خلال 90 يومًا'));
 
     list.replaceChildren(...rows.slice(0, ui.limit).map(card));
@@ -125,12 +152,13 @@ async function renderList(root) {
       h('div', { class: 'row between' }, h('b', {}, wo ? woIcon(wo) : null, a.name || '—'), h('span', { class: 'badge ' + statusCls(a.status) }, a.status || 'غير محدد')),
       h('div', { class: 'muted' }, [a.center, a.department].filter(Boolean).join(' · ')),
       h('div', { class: 'muted' }, [has(a.manufacturer) && a.manufacturer, has(a.model) && a.model, a.tag && '#' + a.tag].filter(Boolean).join(' · ')),
-      (a.nextCal || w || wo) ? h('div', { class: 'row', style: 'margin-top:6px' },
-        wo ? woBadge(wo) : null, a.nextCal ? h('span', { class: 'badge ' + due.cls }, due.text) : null, w ? h('span', { class: 'badge ' + w.cls }, w.text) : null) : null);
+      (calOn(a) || w || wo) ? h('div', { class: 'row', style: 'margin-top:6px' },
+        wo ? woBadge(wo) : null, calOn(a) ? h('span', { class: 'badge ' + due.cls }, due.text) : null, w ? h('span', { class: 'badge ' + w.cls }, w.text) : null) : null);
   };
 
   centerSel.onchange = () => { ui.center = centerSel.value; ui.limit = PAGE; fillDepts(); draw(); };
   deptSel.onchange = () => { ui.dept = deptSel.value; ui.limit = PAGE; draw(); };
+  catSel.onchange = () => { ui.category = catSel.value; ui.limit = PAGE; draw(); bulkBox(); };
   statusSel.onchange = () => { ui.status = statusSel.value; ui.limit = PAGE; draw(); };
   search.oninput = () => { ui.q = search.value; ui.limit = PAGE; draw(); };
 
@@ -141,7 +169,7 @@ async function renderList(root) {
       h('button', { class: 'btn alt', onclick: () => scan(root) }, '📷 مسح باركود')),
     h('div', { style: 'height:8px' }), search,
     h('div', { class: 'grid2', style: 'margin-top:8px' }, centerSel, deptSel),
-    h('div', { style: 'margin-top:8px' }, statusSel),
+    h('div', { class: 'grid2', style: 'margin-top:8px' }, statusSel, catSel), bulk,
     h('div', { style: 'height:10px' }), summary, h('div', { style: 'height:10px' }), list,
     h('h3', {}, 'الاستيراد والتصدير'),
     h('div', { class: 'row' },
@@ -149,6 +177,10 @@ async function renderList(root) {
       h('button', { class: 'btn alt', onclick: () => downloadTemplate() }, 'تنزيل قالب Excel'),
       h('button', { class: 'btn alt', onclick: () => exportAssetsXLSX() }, 'تصدير الأجهزة (Excel)'),
       h('button', { class: 'btn alt', onclick: () => exportLogsXLSX() }, 'تصدير السجلات (Excel)')),
+    h('h3', {}, 'الإعدادات والإدارة'),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn alt', onclick: () => renderMailSettings(root, () => renderList(root)) }, '✉️ إعدادات الإيميل'),
+      h('button', { class: 'btn alt', onclick: () => renameCenter(root) }, '✏️ تغيير اسم مركز')),
     h('h3', {}, 'نسخة احتياطية'),
     h('div', { class: 'row' },
       h('button', { class: 'btn alt', onclick: async () => downloadJSON(`biomed-backup-${today()}.json`, await exportAll()) }, 'نسخة احتياطية JSON'),
@@ -165,6 +197,7 @@ async function renderList(root) {
   );
   fillDepts();
   draw();
+  bulkBox();
 }
 
 /* ---------- تصدير ---------- */
@@ -229,8 +262,11 @@ function mergeBackup(root) {
       if (!files.length) return;
       const datas = [];
       for (const f of files) {
-        const d = JSON.parse(await f.text());
-        if (!Array.isArray(d.assets)) throw new Error('ملف غير صالح: ' + f.name);
+        const txt = await f.text();
+        if (txt.startsWith('PK')) throw new Error(`«${f.name}» ملف Excel. لإدخال أجهزة من Excel استخدم زر «استيراد من Excel / CSV». أما «دمج نسخة مركز» فللنسخ الاحتياطية بصيغة JSON فقط.`);
+        let d;
+        try { d = JSON.parse(txt); } catch { throw new Error(`«${f.name}» ليس نسخة احتياطية JSON صالحة.`); }
+        if (!Array.isArray(d.assets)) throw new Error(`«${f.name}» ليس نسخة احتياطية من هذا البرنامج.`);
         datas.push(d);
       }
       const existing = await db.all('assets');
@@ -260,7 +296,7 @@ function mergeBackup(root) {
       }
       toast(`تم الدمج: ${nNew} جديد، ${nUpd} محدّث، ${nLogs} سجل`, 5000);
       renderList(root);
-    } catch (e) { toast('تعذّر الدمج: ' + (e.message || e), 5000); }
+    } catch (e) { toast(e.message || 'تعذّر الدمج', 8000); }
   };
   inp.click();
 }
@@ -388,6 +424,8 @@ async function renderForm(root, a = {}) {
   f.category = select(CATEGORIES, a.category || '', 'اختر التصنيف');
   f.status = select(a.status === DECOM ? [...STATUSES, DECOM] : STATUSES, a.status || 'يعمل');
   f.tag = h('input', { value: a.tag ?? '', placeholder: 'الباركود الملصق على الجهاز' });
+  f.noCal = h('select', {}, h('option', { value: '' }, 'يخضع للمعايرة'), h('option', { value: 'نعم' }, 'لا يخضع للمعايرة'));
+  f.noCal.value = a.noCal || '';
   f.contract = select(['يوجد', 'لا يوجد'], a.contract || '', 'عقد الصيانة: غير محدد');
   f.notes = h('textarea', { placeholder: 'ملاحظات' }); f.notes.value = a.notes || '';
 
@@ -426,6 +464,7 @@ async function renderForm(root, a = {}) {
     input('price', 'سعر الجهاز (ريال)', { type: 'number', min: 0, step: 'any', inputmode: 'decimal' }),
     input('lifeYears', 'العمر الافتراضي للجهاز (سنوات) — يُستخدم عند التكهين', { type: 'number', min: 1, step: '0.5', inputmode: 'decimal' }),
     h('h3', {}, 'المعايرة'),
+    h('label', {}, 'هل يخضع الجهاز للمعايرة؟'), f.noCal,
     h('div', { class: 'grid2' }, input('lastCal', 'تاريخ آخر معايرة', { type: 'date' }), input('calMonths', 'دورة المعايرة (أشهر)', { type: 'number', min: 1, inputmode: 'numeric' })),
     h('label', {}, 'ملاحظات'), f.notes,
     h('div', { class: 'row', style: 'margin-top:14px' },
@@ -470,7 +509,7 @@ async function renderDetail(root, id) {
     h('div', { class: 'card' },
       h('div', { class: 'row' }, h('span', { class: 'badge ' + statusCls(a.status) }, a.status || 'غير محدد'),
         wo ? woBadge(wo) : null,
-        a.nextCal ? h('span', { class: 'badge ' + due.cls }, due.text) : null, w ? h('span', { class: 'badge ' + w.cls }, w.text) : null),
+        calOn(a) ? h('span', { class: 'badge ' + due.cls }, due.text) : null, w ? h('span', { class: 'badge ' + w.cls }, w.text) : null),
       h('div', { style: 'height:8px' }),
       kv('الاسم بالإنجليزية', a.nameEn), kv('التصنيف', a.category),
       kv('المركز', a.center), kv('القسم', a.department),
@@ -480,7 +519,7 @@ async function renderDetail(root, id) {
       kv('سنوات الضمان', a.warrantyYears), kv('بداية الضمان', a.warrantyStart), kv('نهاية الضمان', a.warrantyEnd),
       kv('عقد الصيانة', a.contract), kv('سعر الجهاز', money(a.price)),
       kv('عدد البلاغات والأعطال', faults || ''), kv('إجمالي تكلفة الصيانة', money(spent || '')), kv('نسبة التكلفة إلى سعر الجهاز', ratio != null ? ratio + '%' : ''),
-      kv('آخر معايرة', a.lastCal), kv('دورة المعايرة', a.calMonths && a.calMonths + ' شهر'), kv('ملاحظات', a.notes)),
+      calExempt(a) ? kv('المعايرة', 'لا يخضع للمعايرة') : kv('آخر معايرة', a.lastCal), calExempt(a) ? null : kv('دورة المعايرة', a.calMonths && a.calMonths + ' شهر'), kv('ملاحظات', a.notes)),
     h('div', { class: 'row' },
       h('button', { class: 'btn', onclick: () => renderLogForm(nav, a) }, '➕ تسجيل عملية'),
       h('button', { class: 'btn', onclick: () => renderWOForm(nav, a) }, '🔧 فتح بلاغ / أمر عمل')),
@@ -501,4 +540,44 @@ async function renderDetail(root, id) {
     ...logs.map(l => logCard(l, a, nav)),
     ...(logs.length ? [] : [h('p', { class: 'muted' }, 'لا توجد سجلات بعد.')]),
   ].filter(Boolean));
+}
+
+/* ---------- تغيير اسم مركز ---------- */
+async function renameCenter(root) {
+  const assets = await db.all('assets');
+  const centers = uniq(assets.map(a => a.center));
+  const old = select(centers, ui.center || centers[0] || '');
+  const nu = h('input', { placeholder: 'الاسم الجديد للمركز' });
+  root.replaceChildren(
+    h('div', { class: 'row', style: 'margin-bottom:8px' }, h('button', { class: 'btn alt', onclick: () => renderList(root) }, '🏠 الرئيسية')),
+    h('h2', {}, '✏️ تغيير اسم مركز'),
+    h('div', { class: 'notice' }, 'يُغيَّر اسم المركز في كل أجهزته وسجلات النقل ورمز الباركود وإعدادات الإيميل. إن كتبت اسم مركز موجود فسيُدمج المركزان.'),
+    h('label', {}, 'المركز'), old, h('label', {}, 'الاسم الجديد'), nu,
+    h('div', { class: 'row', style: 'margin-top:14px' },
+      h('button', {
+        class: 'btn', onclick: async () => {
+          const from = old.value, to = nu.value.trim();
+          if (!from || !to) return toast('اختر المركز واكتب الاسم الجديد');
+          if (from === to) return toast('الاسم الجديد مطابق للقديم');
+          const merge = centers.includes(to);
+          if (!confirm(merge ? `«${to}» موجود، سيُدمج «${from}» فيه. متابعة؟` : `تغيير «${from}» إلى «${to}»؟`)) return;
+          let n = 0;
+          for (const a of assets) if (a.center === from) { a.center = to; await db.put('assets', a); n++; }
+          for (const l of await db.all('logs')) {
+            let ch = false;
+            if (l.fromCenter === from) { l.fromCenter = to; ch = true; }
+            if (l.toCenter === from) { l.toCenter = to; ch = true; }
+            if (ch) await db.put('logs', l);
+          }
+          const codes = centerCodes();
+          if (codes[from] && !codes[to]) codes[to] = codes[from];
+          delete codes[from];
+          localStorage.setItem('centerCodes', JSON.stringify(codes));
+          renameMailCenter(from, to);
+          if (ui.center === from) ui.center = to;
+          toast(`تم تغيير اسم المركز (${n} جهاز)`);
+          renderList(root);
+        },
+      }, 'حفظ'),
+      h('button', { class: 'btn alt', onclick: () => renderList(root) }, 'إلغاء')));
 }
