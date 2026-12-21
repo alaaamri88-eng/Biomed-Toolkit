@@ -4,6 +4,7 @@
 import { db } from './db.js';
 import { h, toast, today, addMonths, daysUntil } from './util.js';
 import { showReport } from './report.js';
+import { sendWO, mailCfg, lastMail, needsReminder, REMIND_DAYS as MAIL_DAYS } from './mail.js';
 
 export const LOG_TYPES = { pm: 'صيانة وقائية', cm: 'صيانة تصحيحية', cal: 'معايرة', est: 'فحص السلامة الكهربائية' };
 export const EVENT_TYPES = { wo: 'بلاغ عطل / أمر عمل', transfer: 'نقل الجهاز', decom: 'تكهين الجهاز' };
@@ -58,8 +59,10 @@ async function openAttachment(att) {
   const blob = await (await fetch(att.data)).blob();
   window.open(URL.createObjectURL(blob), '_blank');
 }
+// تسمية العرض: «مرفق 1 · صورة» / «مرفق 2 · PDF» (الاسم الأصلي يبقى محفوظًا في البيانات)
+const attLabel = (a, i) => `مرفق ${i + 1} · ${a.type === 'application/pdf' ? 'PDF' : 'صورة'}`;
 const attachRow = list => h('div', { class: 'row', style: 'margin-top:6px' },
-  ...list.map(a => h('button', { class: 'btn alt', style: 'padding:4px 10px;font-size:13px', onclick: e => { e.stopPropagation(); openAttachment(a); } }, '📎 ' + (a.name.length > 22 ? a.name.slice(0, 20) + '…' : a.name))));
+  ...list.map((a, i) => h('button', { class: 'btn alt', style: 'padding:4px 10px;font-size:13px', title: a.name, onclick: e => { e.stopPropagation(); openAttachment(a); } }, '📎 ' + attLabel(a, i))));
 
 // حقل المرفقات: يعيد { el, get() }
 function attachField(existing = []) {
@@ -67,7 +70,7 @@ function attachField(existing = []) {
   const box = h('div');
   const input = h('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true });
   const draw = () => box.replaceChildren(...items.map((a, i) => h('div', { class: 'row between', style: 'margin:4px 0' },
-    h('span', {}, '📎 ' + a.name), h('button', { class: 'btn alt', type: 'button', style: 'padding:2px 10px', onclick: () => { items.splice(i, 1); draw(); } }, 'إزالة'))));
+    h('span', { title: a.name }, '📎 ' + attLabel(a, i)), h('button', { class: 'btn alt', type: 'button', style: 'padding:2px 10px', onclick: () => { items.splice(i, 1); draw(); } }, 'إزالة'))));
   input.onchange = async () => {
     for (const f of [...input.files]) {
       try { items.push(await readAttachment(f)); } catch (e) { toast(e.message || 'تعذّرت قراءة الملف', 4000); }
@@ -185,6 +188,9 @@ export function logCard(l, a, nav) {
     if (l.cost != null) body.push(h('div', { class: 'muted' }, 'التكلفة الفعلية: ' + money(l.cost)));
     if (l.reporter) body.push(h('div', { class: 'muted' }, 'مقدّم البلاغ: ' + l.reporter));
     if (!open) body.push(h('div', { class: 'muted' }, `أُغلق في ${l.closeDate || '—'}${l.resolution ? ' · ' + l.resolution : ''}`));
+    const lm = lastMail(l);
+    if (lm) body.push(h('div', { class: 'muted' }, `✉️ آخر إرسال بالإيميل: ${lm.date} (${l.mails.length} مرة)`));
+    if (needsReminder(l)) body.push(h('div', { class: 'notice' }, `🔔 مضى ${MAIL_DAYS} أيام أو أكثر على آخر إرسال والبلاغ ما زال مفتوحًا — أعد الإرسال للتذكير.`));
   } else if (l.type === 'transfer') {
     body.push(h('div', {}, `من: ${[l.fromCenter, l.fromDept].filter(Boolean).join(' / ')}`));
     body.push(h('div', {}, `إلى: ${[l.toCenter, l.toDept].filter(Boolean).join(' / ')}`));
@@ -212,6 +218,10 @@ export function logCard(l, a, nav) {
     h('div', { class: 'row between' }, ...head), ...body,
     h('div', { class: 'row', style: 'margin-top:8px' },
       l.type === 'wo' && l.status !== 'مغلق' ? h('button', { class: 'btn', onclick: () => edit({ close: true }) }, '✅ إغلاق البلاغ') : null,
+      l.type === 'wo' && l.status !== 'مغلق' ? h('button', {
+        class: needsReminder(l) || !lastMail(l) ? 'btn' : 'btn alt',
+        onclick: async () => { if (await sendWO(l, a, !!lastMail(l))) reload(); },
+      }, lastMail(l) ? '🔔 إرسال تذكير بالإيميل' : '✉️ إرسال بالإيميل') : null,
       h('button', { class: 'btn alt', onclick: () => showReport(reportFor(l, a)) }, '📄 PDF'),
       h('button', { class: 'btn alt', onclick: () => edit() }, 'تعديل'),
       h('button', { class: 'btn alt', onclick: () => deleteLog(l, a, nav).then(ok => ok && reload()) }, 'حذف')));
@@ -338,7 +348,7 @@ export function renderWOForm(nav, a, l = null, opts = {}) {
           setNum(rec, 'estCost', estCost);
           if (rec.status === 'مغلق') { setNum(rec, 'cost', realCost); rec.attachments = att.get(); if (!rec.attachments.length) delete rec.attachments; }
           else { delete rec.cost; }
-          await db.put('logs', rec);
+          const newId = await db.put('logs', rec);
           const cur = await fresh(a.id);
           if (cur && cur.status !== 'مكهّن') {
             if (!l && stopped.checked) { cur.status = 'لا يعمل'; await db.put('assets', cur); }
@@ -346,6 +356,9 @@ export function renderWOForm(nav, a, l = null, opts = {}) {
           }
           toast('تم الحفظ');
           nav.detail(a.id);
+          if (!l && rec.status !== 'مغلق' && mailCfg().maint && confirm('إرسال البلاغ الآن بالإيميل إلى فريق الصيانة ومدير المركز؟')) {
+            if (await sendWO({ ...rec, id: newId }, cur || a, false)) nav.detail(a.id);
+          }
         },
       }, 'حفظ'),
       h('button', { class: 'btn alt', onclick: () => nav.detail(a.id) }, 'إلغاء')));
