@@ -3,8 +3,9 @@
 import { assetsModule } from './modules/assets.js';
 import { ppgModule } from './modules/ppg.js';
 import { tremorModule } from './modules/tremor.js';
+import { indicatorsModule } from './modules/indicators.js';
 
-const modules = [assetsModule, ppgModule, tremorModule];
+const modules = [assetsModule, indicatorsModule, ppgModule, tremorModule];
 
 const view = document.getElementById('view');
 const tabs = document.getElementById('tabs');
