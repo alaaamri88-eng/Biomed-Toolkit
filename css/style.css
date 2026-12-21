@@ -42,3 +42,7 @@ video{width:100%;border-radius:12px;background:#000;max-height:50vh}
 #toast{position:fixed;bottom:80px;inset-inline:16px;margin:auto;max-width:420px;background:#222;color:#fff;padding:10px 14px;border-radius:10px;text-align:center;opacity:0;pointer-events:none;transition:opacity .25s;z-index:20}
 #toast.show{opacity:.95}
 .pass{color:var(--ok);font-weight:700} .fail{color:var(--bad);font-weight:700}
+
+.tbl{width:100%;border-collapse:collapse;font-size:13px;background:var(--card)}
+.tbl th{background:var(--bg);color:var(--muted);font-weight:600;text-align:start;padding:6px 8px;border:1px solid var(--line);white-space:nowrap}
+.tbl td{padding:6px 8px;border:1px solid var(--line);vertical-align:top}
