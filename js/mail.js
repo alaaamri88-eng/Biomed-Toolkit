@@ -8,8 +8,8 @@ export const REMIND_DAYS = 5;
 const KEY = 'mailCfg';
 
 export function mailCfg() {
-  try { const c = JSON.parse(localStorage.getItem(KEY) || '{}'); return { maint: c.maint || '', managers: c.managers || {}, mode: c.mode || 'mailto' }; }
-  catch { return { maint: '', managers: {}, mode: 'mailto' }; }
+  try { const c = JSON.parse(localStorage.getItem(KEY) || '{}'); return { maint: c.maint || '', managers: c.managers || {}, mode: c.mode || 'mailto', requestsTo: c.requestsTo || '' }; }
+  catch { return { maint: '', managers: {}, mode: 'mailto', requestsTo: '' }; }
 }
 const saveCfg = c => localStorage.setItem(KEY, JSON.stringify(c));
 export function renameMailCenter(oldName, newName) {
@@ -65,6 +65,18 @@ export function woMailUrl(l, a, reminder) {
   return url;
 }
 
+// فتح رسالة عامة (تُستخدم لطلبات التجهيز). إن طال الرابط جدًا تُستخدم النسخة المختصرة من النص.
+export function openMail({ to, cc = '', subject, body, shortBody }) {
+  const cfg = mailCfg();
+  const max = cfg.mode === 'mailto' ? 1900 : 7000;
+  const T = split(to).join(','), C = split(cc).join(',');
+  let url = linkFor(cfg.mode, T, C, subject, body), short = false;
+  if (url.length > max && shortBody) { url = linkFor(cfg.mode, T, C, subject, shortBody); short = true; }
+  if (cfg.mode === 'mailto') location.href = url;
+  else if (!window.open(url, '_blank')) location.href = url;
+  return short;
+}
+
 // يفتح الرسالة ويسجّل الإرسال على البلاغ. يعيد true إن فُتحت.
 export async function sendWO(l, a, reminder = false) {
   const cfg = mailCfg();
@@ -86,6 +98,7 @@ export async function renderMailSettings(root, back) {
   const cfg = mailCfg();
   const mode = h('select', {}, ...Object.entries(MAIL_MODES).map(([k, v]) => h('option', { value: k }, v)));
   mode.value = cfg.mode;
+  const reqTo = h('input', { type: 'email', placeholder: 'requests@example.com', value: cfg.requestsTo, dir: 'ltr' });
   const maint = h('input', { type: 'email', multiple: true, placeholder: 'maintenance@example.com', value: cfg.maint, dir: 'ltr' });
   const rows = centers.map(c => [c, h('input', { type: 'email', multiple: true, placeholder: 'بريد مدير المركز', value: cfg.managers[c] || '', dir: 'ltr' })]);
   root.replaceChildren(
@@ -95,15 +108,16 @@ export async function renderMailSettings(root, back) {
     h('label', {}, 'طريقة فتح الرسالة'), mode,
     h('div', { class: 'muted' }, 'إن كان الضغط على «إرسال بالإيميل» لا يفتح نافذة رسالة جاهزة، اختر Gmail على الويب.'),
     h('label', {}, 'بريد فريق الصيانة (مشترك لكل المراكز)'), maint,
+    h('label', {}, 'بريد الجهة المختصة بطلبات التجهيز (واحد)'), reqTo,
     h('h3', {}, 'بريد مدير كل مركز (نسخة CC)'),
     ...rows.map(([c, i]) => h('div', {}, h('label', {}, c), i)),
     h('div', { class: 'row', style: 'margin-top:14px' },
       h('button', {
         class: 'btn', onclick: () => {
-          const all = [maint, ...rows.map(r => r[1])];
+          const all = [maint, reqTo, ...rows.map(r => r[1])];
           const bad = all.flatMap(i => split(i.value)).find(x => !okMail(x));
           if (bad) return toast('بريد غير صحيح: ' + bad, 4000);
-          saveCfg({ mode: mode.value, maint: split(maint.value).join(', '), managers: Object.fromEntries(rows.map(([c, i]) => [c, split(i.value).join(', ')]).filter(([, v]) => v)) });
+          saveCfg({ mode: mode.value, requestsTo: split(reqTo.value).join(', '), maint: split(maint.value).join(', '), managers: Object.fromEntries(rows.map(([c, i]) => [c, split(i.value).join(', ')]).filter(([, v]) => v)) });
           toast('تم حفظ الإعدادات');
           back();
         },
