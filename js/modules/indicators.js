@@ -4,6 +4,7 @@ import { db } from '../db.js';
 import { h, today, addMonths } from '../util.js';
 import { money } from '../events.js';
 import { showReport } from '../report.js';
+import { renderMonthly } from './monthly.js';
 
 const ui = { center: '', months: 12, by: 'asset' };
 const TOP = 10;
@@ -151,7 +152,7 @@ export const indicatorsModule = {
     centerSel.onchange = () => { ui.center = centerSel.value; draw(); };
     perSel.onchange = () => { ui.months = Number(perSel.value); draw(); };
     bySel.onchange = () => { ui.by = bySel.value; draw(); };
-    root.replaceChildren(h('h2', {}, '📊 المؤشرات'), h('div', { class: 'grid2' }, centerSel, perSel), h('div', { style: 'margin-top:8px' }, bySel), h('div', { style: 'height:10px' }), body);
+    root.replaceChildren(h('div', { class: 'row between' }, h('h2', { style: 'margin:6px 0' }, '📊 المؤشرات'), h('button', { class: 'btn alt', onclick: () => renderMonthly(root, () => indicatorsModule.render(root)) }, '📅 التقرير الشهري')), h('div', { class: 'grid2' }, centerSel, perSel), h('div', { style: 'margin-top:8px' }, bySel), h('div', { style: 'height:10px' }), body);
     await draw();
   },
 };
