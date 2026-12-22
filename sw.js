@@ -1,10 +1,10 @@
 // Service worker: يخزّن ملفات التطبيق للعمل بدون إنترنت.
 // الاستراتيجية: الشبكة أولًا (فتصلك التحديثات فور رفعها على GitHub) ثم الكاش عند انقطاع الإنترنت.
-const VERSION = 'v6';
+const VERSION = 'v7';
 const FILES = [
   './', 'index.html', 'manifest.json', 'icon.svg', 'css/style.css',
   'js/app.js', 'js/db.js', 'js/util.js', 'js/importer.js', 'js/xlsx.js', 'js/events.js', 'js/report.js', 'js/mail.js', 'js/catalog.js',
-  'js/modules/assets.js', 'js/modules/indicators.js', 'js/modules/requests.js', 'js/modules/ppg.js', 'js/modules/tremor.js'
+  'js/modules/assets.js', 'js/modules/indicators.js', 'js/modules/requests.js', 'js/modules/monthly.js', 'js/modules/ppg.js', 'js/modules/tremor.js'
 ];
 
 self.addEventListener('install', e => {
