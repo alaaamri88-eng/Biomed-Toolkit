@@ -46,3 +46,15 @@ video{width:100%;border-radius:12px;background:#000;max-height:50vh}
 .tbl{width:100%;border-collapse:collapse;font-size:13px;background:var(--card)}
 .tbl th{background:var(--bg);color:var(--muted);font-weight:600;text-align:start;padding:6px 8px;border:1px solid var(--line);white-space:nowrap}
 .tbl td{padding:6px 8px;border:1px solid var(--line);vertical-align:top}
+
+#drawer{position:fixed;inset:0;z-index:30}
+.drawer-bg{position:absolute;inset:0;background:#0007}
+.drawer-panel{position:absolute;top:0;bottom:0;right:0;width:min(86vw,340px);background:var(--card);padding:calc(14px + env(safe-area-inset-top)) 14px 14px;overflow:auto;box-shadow:-4px 0 18px #0004;animation:dslide .18s ease-out}
+@keyframes dslide{from{transform:translateX(100%)}to{transform:none}}
+.drawer-sec{border:1px solid var(--line);border-radius:12px;margin-bottom:8px;overflow:hidden}
+.drawer-head{width:100%;display:flex;justify-content:space-between;align-items:center;border:0;background:var(--bg);color:var(--text);font:inherit;font-weight:600;padding:12px;cursor:pointer}
+.drawer-head .chev{transition:transform .15s;color:var(--muted)}
+.drawer-sec.open .chev{transform:rotate(-90deg)}
+.drawer-body{display:none;padding:8px;gap:8px;flex-direction:column}
+.drawer-sec.open .drawer-body{display:flex}
+button.drawer-item{width:100%;text-align:start}
