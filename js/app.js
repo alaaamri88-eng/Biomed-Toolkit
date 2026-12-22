@@ -4,8 +4,9 @@ import { assetsModule } from './modules/assets.js';
 import { ppgModule } from './modules/ppg.js';
 import { tremorModule } from './modules/tremor.js';
 import { indicatorsModule } from './modules/indicators.js';
+import { requestsModule } from './modules/requests.js';
 
-const modules = [assetsModule, indicatorsModule, ppgModule, tremorModule];
+const modules = [assetsModule, indicatorsModule, requestsModule, ppgModule, tremorModule];
 
 const view = document.getElementById('view');
 const tabs = document.getElementById('tabs');
