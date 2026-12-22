@@ -163,7 +163,8 @@ async function renderList(root) {
   search.oninput = () => { ui.q = search.value; ui.limit = PAGE; draw(); };
 
   root.append(
-    h('h2', {}, `الأجهزة (${assets.length})`),
+    h('div', { class: 'row between' }, h('h2', { style: 'margin:6px 0' }, `الأجهزة (${assets.length})`),
+      h('button', { class: 'btn alt', onclick: () => openMenu(root) }, '☰ القائمة')),
     h('div', { class: 'row' },
       h('button', { class: 'btn', onclick: () => renderForm(root, { center: ui.center, department: ui.dept }) }, '➕ إضافة جهاز'),
       h('button', { class: 'btn alt', onclick: () => scan(root) }, '📷 مسح باركود')),
@@ -171,29 +172,6 @@ async function renderList(root) {
     h('div', { class: 'grid2', style: 'margin-top:8px' }, centerSel, deptSel),
     h('div', { class: 'grid2', style: 'margin-top:8px' }, statusSel, catSel), bulk,
     h('div', { style: 'height:10px' }), summary, h('div', { style: 'height:10px' }), list,
-    h('h3', {}, 'الاستيراد والتصدير'),
-    h('div', { class: 'row' },
-      h('button', { class: 'btn alt', onclick: () => pickImport(root) }, 'استيراد من Excel / CSV'),
-      h('button', { class: 'btn alt', onclick: () => downloadTemplate() }, 'تنزيل قالب Excel'),
-      h('button', { class: 'btn alt', onclick: () => exportAssetsXLSX() }, 'تصدير الأجهزة (Excel)'),
-      h('button', { class: 'btn alt', onclick: () => exportLogsXLSX() }, 'تصدير السجلات (Excel)')),
-    h('h3', {}, 'الإعدادات والإدارة'),
-    h('div', { class: 'row' },
-      h('button', { class: 'btn alt', onclick: () => renderMailSettings(root, () => renderList(root)) }, '✉️ إعدادات الإيميل'),
-      h('button', { class: 'btn alt', onclick: () => renameCenter(root) }, '✏️ تغيير اسم مركز')),
-    h('h3', {}, 'نسخة احتياطية'),
-    h('div', { class: 'row' },
-      h('button', { class: 'btn alt', onclick: async () => downloadJSON(`biomed-backup-${today()}.json`, await exportAll()) }, 'نسخة احتياطية JSON'),
-      h('button', { class: 'btn alt', onclick: () => importBackup(root) }, 'استعادة نسخة'),
-      h('button', { class: 'btn alt', onclick: () => mergeBackup(root) }, 'دمج نسخة مركز'),
-      h('button', {
-        class: 'btn danger', onclick: async () => {
-          if (!confirm('سيتم حذف كل الأجهزة والسجلات والقياسات نهائيًا. متابعة؟')) return;
-          for (const s of ['assets', 'logs', 'measurements']) await db.clear(s);
-          toast('تم مسح كل البيانات');
-          renderList(root);
-        },
-      }, 'مسح كل البيانات')),
   );
   fillDepts();
   draw();
@@ -580,4 +558,50 @@ async function renameCenter(root) {
         },
       }, 'حفظ'),
       h('button', { class: 'btn alt', onclick: () => renderList(root) }, 'إلغاء')));
+}
+
+/* ---------- القائمة الجانبية: الاستيراد والتصدير / الإعدادات / النسخ الاحتياطي ---------- */
+async function clearAll(root) {
+  if (!confirm('سيتم حذف كل الأجهزة والسجلات والقياسات نهائيًا. متابعة؟')) return;
+  if (!confirm('تأكيد أخير: هل أنت متأكد من مسح كل البيانات؟')) return;
+  for (const s of ['assets', 'logs', 'measurements']) await db.clear(s);
+  toast('تم مسح كل البيانات');
+  renderList(root);
+}
+
+function openMenu(root) {
+  document.getElementById('drawer')?.remove();
+  const close = () => { document.getElementById('drawer')?.remove(); };
+  const act = fn => () => { close(); fn(); };
+  const item = (label, fn, cls = 'btn alt') => h('button', { class: cls + ' drawer-item', onclick: act(fn) }, label);
+  const groups = [
+    ['📥 الاستيراد والتصدير', [
+      item('استيراد من Excel / CSV', () => pickImport(root)),
+      item('تنزيل قالب Excel', () => downloadTemplate()),
+      item('تصدير الأجهزة (Excel)', () => exportAssetsXLSX()),
+      item('تصدير السجلات (Excel)', () => exportLogsXLSX())]],
+    ['⚙️ الإعدادات والإدارة', [
+      item('✉️ إعدادات الإيميل', () => renderMailSettings(root, () => renderList(root))),
+      item('✏️ تغيير اسم مركز', () => renameCenter(root))]],
+    ['💾 النسخ الاحتياطي', [
+      item('نسخة احتياطية JSON', async () => downloadJSON(`biomed-backup-${today()}.json`, await exportAll())),
+      item('استعادة نسخة', () => importBackup(root)),
+      item('دمج نسخة مركز', () => mergeBackup(root)),
+      item('مسح كل البيانات', () => clearAll(root), 'btn danger')]],
+  ];
+  const sections = groups.map(([title, btns], i) => {
+    const body = h('div', { class: 'drawer-body' }, ...btns);
+    const head = h('button', { class: 'drawer-head', type: 'button' }, h('span', {}, title), h('span', { class: 'chev' }, '‹'));
+    const box = h('div', { class: 'drawer-sec' }, head, body);
+    head.onclick = () => {
+      const open = !box.classList.contains('open');
+      sections.forEach(x => x.classList.remove('open'));
+      if (open) box.classList.add('open');
+    };
+    return box;
+  });
+  const panel = h('aside', { class: 'drawer-panel' },
+    h('div', { class: 'row between', style: 'margin-bottom:10px' }, h('b', {}, 'القائمة'), h('button', { class: 'btn alt', style: 'padding:4px 12px', onclick: close }, '✕')),
+    ...sections);
+  document.body.append(h('div', { id: 'drawer' }, h('div', { class: 'drawer-bg', onclick: close }), panel));
 }
