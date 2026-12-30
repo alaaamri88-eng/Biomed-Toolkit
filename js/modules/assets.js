@@ -1,5 +1,5 @@
 // وحدة الأجهزة: مراكز متعددة، أقسام، ضمان، حالة الجهاز، باركود، استيراد Excel/CSV، صيانة ومعايرة وفحص كهربائي.
-import { db, exportAll, importAll } from '../db.js';
+import { db, exportAll, importAll, validateBackup, incomingIsNewer } from '../db.js';
 import { h, toast, today, addMonths, daysUntil, downloadJSON } from '../util.js';
 import { money, LOG_TYPES, SAFETY_LIMITS, typeLabel, openWOMap, woIcon, woBadge, logCard, homeBar, renderLogForm, renderWOForm, renderTransferForm, renderDecomForm } from '../events.js';
 import { downloadXLSX } from '../xlsx.js';
@@ -220,18 +220,21 @@ function importBackup(root) {
   const inp = h('input', { type: 'file', accept: 'application/json' });
   inp.onchange = async () => {
     try {
-      const data = JSON.parse(await inp.files[0].text());
-      if (!confirm('سيتم استبدال كل البيانات الحالية. متابعة؟')) return;
+      const data = validateBackup(JSON.parse(await inp.files[0].text()));
+      const when = data.exportedAt ? new Date(data.exportedAt).toLocaleString('ar-SA') : 'غير معروف';
+      if (!confirm(`نسخة بتاريخ ${when}: ${data.assets.length} جهاز و${data.logs.length} سجل. سيتم استبدال كل البيانات الحالية بها. متابعة؟`)) return;
       await importAll(data);
       toast('تمت الاستعادة');
       renderList(root);
-    } catch { toast('ملف غير صالح'); }
+    } catch (e) { toast(e.message || 'ملف غير صالح', 8000); }
   };
   inp.click();
 }
 
 // دمج نسخة احتياطية (JSON) من مركز آخر دون مسح بياناتك:
-// جهاز موجود (يُطابَق بالباركود/رقم الأصل/التسلسلي) يُحدَّث من النسخة، وجهاز جديد يُضاف، والسجلات الناقصة تُضاف بلا تكرار.
+// جهاز موجود (يُطابَق بالباركود/رقم الأصل/التسلسلي) يُحدَّث فقط إن كانت نسخته
+// الواردة أحدث من الموجودة، فلا يرجع الدمج بالبيانات إلى الوراء. وجهاز جديد
+// يُضاف، والسجلات والقياسات الناقصة تُضاف بلا تكرار.
 function mergeBackup(root) {
   const inp = h('input', { type: 'file', accept: 'application/json,.json', multiple: true });
   inp.onchange = async () => {
@@ -249,30 +252,47 @@ function mergeBackup(root) {
       }
       const existing = await db.all('assets');
       const logsAll = await db.all('logs');
+      const measAll = await db.all('measurements');
       const keyMap = new Map();
       existing.forEach(a => dupKeys(a).forEach(k => keyMap.set(k, a)));
-      const sig = l => [l.assetId, l.type, l.date, l.notes || '', l.status || ''].join('|');
+      const sig = l => [l.assetId, l.type, l.date, l.notes || '', l.status || '', l.closeDate || '', l.cost ?? '', l.tech || '', l.resolution || ''].join('|');
       const seenLogs = new Set(logsAll.map(sig));
+      const measSig = m => { const { id, ...rest } = m; return JSON.stringify(rest); };
+      const seenMeas = new Set(measAll.map(measSig));
       const plan = [];
-      let nNew = 0, nUpd = 0, nLogs = 0;
+      let nNew = 0, nUpd = 0, nSkip = 0, nLogs = 0, nMeas = 0;
       for (const d of datas) for (const a of d.assets) {
         const match = dupKeys(a).map(k => keyMap.get(k)).find(Boolean);
-        plan.push({ a, match, logs: (d.logs || []).filter(l => l.assetId === a.id) });
-        if (match) nUpd++; else nNew++;
+        const newer = !match || incomingIsNewer(match, a, d.exportedAt);
+        plan.push({ a, match, newer, logs: (d.logs || []).filter(l => l.assetId === a.id) });
+        if (!match) nNew++; else if (newer) nUpd++; else nSkip++;
       }
-      if (!confirm(`سيُضاف ${nNew} جهاز جديد ويُحدَّث ${nUpd} جهاز موجود من النسخ المختارة. متابعة؟`)) return;
-      for (const { a, match, logs } of plan) {
-        const rec = { ...a }; delete rec.id;
+      if (!confirm(`سيُضاف ${nNew} جهاز جديد ويُحدَّث ${nUpd} جهاز موجود` +
+        (nSkip ? `، ويُبقى ${nSkip} جهاز كما هو لأن نسخته الحالية أحدث من الواردة` : '') +
+        `. متابعة؟`)) return;
+      for (const { a, match, newer, logs } of plan) {
         let id;
-        if (match) { rec.id = match.id; id = await db.put('assets', rec); }
-        else { id = await db.put('assets', rec); dupKeys({ ...rec, id }).forEach(k => keyMap.set(k, { ...rec, id })); }
+        if (match && !newer) {
+          id = match.id;
+        } else {
+          const rec = { ...a }; delete rec.id;
+          if (match) rec.id = match.id;
+          id = await db.putRaw('assets', rec);
+          dupKeys({ ...rec, id }).forEach(k => keyMap.set(k, { ...rec, id }));
+        }
         for (const l of logs) {
           const nl = { ...l, assetId: id }; delete nl.id;
           if (seenLogs.has(sig(nl))) continue;
           seenLogs.add(sig(nl)); await db.put('logs', nl); nLogs++;
         }
       }
-      toast(`تم الدمج: ${nNew} جديد، ${nUpd} محدّث، ${nLogs} سجل`, 5000);
+      for (const d of datas) for (const m of d.measurements || []) {
+        if (seenMeas.has(measSig(m))) continue;
+        seenMeas.add(measSig(m));
+        const nm = { ...m }; delete nm.id;
+        await db.put('measurements', nm); nMeas++;
+      }
+      toast(`تم الدمج: ${nNew} جديد، ${nUpd} محدّث، ${nSkip} أُبقي كما هو، ${nLogs} سجل، ${nMeas} قياس`, 6000);
       renderList(root);
     } catch (e) { toast(e.message || 'تعذّر الدمج', 8000); }
   };
